@@ -132,3 +132,15 @@ fn a_number_before_the_dot_stays_whole() {
 fn an_invisible_character_counts_as_a_change() {
     assert_eq!(marked("a // \u{200c}"), Some("a // \u{200c}".to_string()));
 }
+
+#[test]
+fn a_word_that_starts_a_clause_by_its_place_is_read_alike() {
+    use TokenKind::{Bang, Identifier};
+
+    // Only where such a token comes from tells whether a `.rs` file has it as a name.
+    assert_eq!(marked("total_if panics_only_if prove!()"), None);
+    assert_eq!(
+        kinds("ghost total_if panics_only_if prove!"),
+        vec![Identifier, Identifier, Identifier, Identifier, Bang]
+    );
+}

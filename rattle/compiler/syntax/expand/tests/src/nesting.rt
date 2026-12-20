@@ -1,8 +1,8 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-use base::{ItemId, Name, Span};
-use expansion::{Conditions, Configuration, Error, Expander, Macro, Scope, Tests};
+use base::{ItemId, Name, SourceFile, Span};
+use expansion::{Conditions, Configuration, Error, Expander, Macro, Scope, Tests, rs_tokens};
 use limits::{DEFAULT_MACRO_DEPTH, EffortConfig, Limit};
 use syntax::{Input, Origin};
 
@@ -11,6 +11,8 @@ use syntax::{Input, Origin};
 struct Only<'m> {
     rules: &'m Macro,
     configuration: &'m Configuration,
+    /// Whether the calls are in a `.rs` file.
+    is_rs: bool,
 }
 
 impl<'m> Scope<'m> for Only<'m> {
@@ -31,22 +33,34 @@ impl<'m> Scope<'m> for Only<'m> {
     fn conditions(&self) -> Conditions<'m> {
         Conditions {
             configuration: self.configuration,
-            allows_any: true,
+            allows_any: self.is_rs,
         }
     }
 }
 
-/// The tokens that `m!` writes as items, with one space between them. A fragment's bracket is a `|`.
+/// The tokens that `m!` writes as items in a `.rs` file, with one space between them. A fragment's
+/// bracket is a `|`.
 fn expand(rules: &str, arguments: &str) -> Result<String, Error> {
+    expand_in(true, rules, arguments)
+}
+
+/// The same in a `.rs` file or a `.rt` file, which reads the call as such a file would. The rules are a
+/// `.rt` file's.
+fn expand_in(is_rs: bool, rules: &str, arguments: &str) -> Result<String, Error> {
     let rules = Macro::new(ItemId::root("test"), Input::source(rules), false)?;
     let configuration = Configuration::without_features(Tests::Erased);
     let text = format!("m! {{ {arguments} }}");
-    let file = syntax::parse_file(&text);
+    let parsed = match is_rs.then(|| rs_tokens(&text)).flatten() {
+        Some(tokens) => syntax::parse_expansion(tokens).ok().expect("it is short"),
+        None => syntax::parse_source(SourceFile::new(text).ok().expect("it is short")),
+    };
+    let file = parsed.file();
     let calls = file.items().get(0).expect("it is there").calls();
     match Expander::item(
         &mut Only {
             rules: &rules,
             configuration: &configuration,
+            is_rs,
         },
         file.input(),
         syntax::TokenBuf::new(),
@@ -185,4 +199,128 @@ fn a_variable_named_prove_starts_no_claim() {
 fn a_macro_takes_no_inner_mark() {
     let rules = "{ ($($any:tt)*) => {} }";
     assert_eq!(expand(rules, "#![total]"), Err(Error::TakesContract));
+}
+
+/// Words that start a clause or a claim in a `.rt` file, though none is a keyword there.
+const CLAUSE_WORDS: [&str; 4] = ["total_if", "panics_only_if", "prove!()", "prove! { a }"];
+
+/// What a `.rt` file reads as a contract or ghost code by its keywords, and marks.
+const CONTRACTS: [&str; 5] = [
+    "ensures",
+    "requires { a }",
+    "ghost",
+    "#[total]",
+    "#[never_panics] fn f() {}",
+];
+
+#[test]
+fn a_rs_file_passes_its_own_clause_words() {
+    let rules = "{ ($($any:tt)*) => { struct S; } }";
+    for arguments in CLAUSE_WORDS {
+        assert_eq!(expand(rules, arguments), Ok("struct S ;".to_string()));
+    }
+    // There they are names, as `requires` is.
+    for arguments in [
+        "fn total_if() -> bool { false }",
+        "let panics_only_if = id!(total_if);",
+        "fn f() total_if { a } panics_only_if { b } {}",
+        "fn f() requires { a } {}",
+    ] {
+        assert_eq!(expand(rules, arguments), Ok("struct S ;".to_string()));
+    }
+}
+
+#[test]
+fn a_rs_file_passes_them_on_to_a_built_in_macro() {
+    let quoted =
+        "{ (start $($t:tt)*) => { type T = [u8; { m!($($t)*); }]; }; ($($t:tt)*) => { builtin # stringify fmt } }";
+    for word in ["total_if", "panics_only_if"] {
+        assert_eq!(
+            expand(quoted, &format!("start {word}")),
+            Ok(format!("type T = [ u8 ; {{ \"{word}\" ; }} ] ;"))
+        );
+    }
+    assert_eq!(
+        expand(quoted, "start prove!()"),
+        Ok("type T = [ u8 ; { \"prove!()\" ; } ] ;".to_string())
+    );
+
+    let tested =
+        "{ (start $($t:tt)*) => { type T = [u8; { m!($($t)*); }]; }; ($condition:meta) => { builtin # cfg fmt } }";
+    assert_eq!(
+        expand(tested, "start total_if"),
+        Ok("type T = [ u8 ; { false ; } ] ;".to_string())
+    );
+}
+
+#[test]
+fn a_rs_file_passes_no_mark() {
+    let rules = "{ ($($any:tt)*) => { struct S; } }";
+    for arguments in CONTRACTS {
+        let expected = if arguments.starts_with("#") {
+            Err(Error::TakesContract)
+        } else {
+            Ok("struct S ;".to_string())
+        };
+        assert_eq!(expand(rules, arguments), expected);
+    }
+}
+
+#[test]
+fn a_rt_file_passes_no_clause_word() {
+    let rules = "{ ($($any:tt)*) => { struct S; } }";
+    for arguments in CLAUSE_WORDS {
+        assert_eq!(expand_in(false, rules, arguments), Err(Error::TakesContract));
+    }
+    for arguments in CONTRACTS {
+        assert_eq!(expand_in(false, rules, arguments), Err(Error::TakesContract));
+    }
+    assert_eq!(
+        expand_in(false, rules, "fn f() total_if { a } {}"),
+        Err(Error::TakesContract)
+    );
+}
+
+/// What the rules write when they pass each word on to another call, in a `.rs` file.
+fn passed_on(words: &[&str]) -> Vec<Result<String, Error>> {
+    let mut found = Vec::new();
+    for word in words {
+        let rules =
+            format!("{{ (start) => {{ m! {{ {word} }} }}; ($($any:tt)*) => {{ struct S; }} }}");
+        found.push(expand(&rules, "start"));
+    }
+    found
+}
+
+#[test]
+fn a_macro_passes_on_no_clause_word_of_its_own() {
+    use Error::{TakesContract, WritesContract};
+
+    // The rules are a `.rt` file's, and the call is in a `.rs` file. A claim's text is refused as soon as
+    // the rules write it.
+    assert_eq!(
+        passed_on(&CLAUSE_WORDS),
+        vec![Err(TakesContract), Err(TakesContract), Err(TakesContract), Err(WritesContract)]
+    );
+    assert_eq!(
+        passed_on(&CONTRACTS),
+        vec![Err(TakesContract), Err(WritesContract), Err(TakesContract), Err(TakesContract), Err(TakesContract)]
+    );
+    let rules =
+        "{ (start $($t:tt)*) => { m! { $($t)* total_if } }; ($($any:tt)*) => { struct S; } }";
+    assert_eq!(expand(rules, "start a"), Err(Error::TakesContract));
+    assert_eq!(expand(rules, "start total_if"), Err(Error::TakesContract));
+}
+
+#[test]
+fn a_rs_file_still_gets_no_contract_written() {
+    let rules = "{ ($($t:tt)*) => { $($t)* } }";
+    for arguments in [
+        "fn f() total_if { a } {}",
+        "fn f() panics_only_if { a } {}",
+        "fn f() { prove! { a }; }",
+        "fn f() { let g = |x: u8| total_if { a } { x }; }",
+    ] {
+        assert_eq!(expand(rules, arguments), Err(Error::WritesContract));
+    }
 }

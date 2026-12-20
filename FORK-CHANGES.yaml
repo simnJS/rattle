@@ -557,3 +557,6 @@ files:
   - {"path": "rattle/library/third_party/rust/core/src/macros.rt", "change": "edited", "why": "Declare the built-in `include_bytes!` (#231)"}
   - {"path": "rattle/tests/dialect/scopes/src/literals.rs", "change": "edited", "why": "Test `include_bytes!` on bytes that are not text (#231)"}
   - {"path": "rattle/tests/unproved/sessions.sh", "change": "edited", "why": "Test an incremental rebuild after an included byte file changes (#231)"}
+  - {"path": "rattle/compiler/syntax/expand/src/splice/marks.rt", "change": "edited", "why": "A macro's arguments may hold a `total_if`, a `panics_only_if` or a `prove` that a `.rs` file itself has, as names; one that a macro's rules wrote, and any in a `.rt` file, is still refused (#112)"}
+  - {"path": "rattle/compiler/syntax/expand/tests/src/nesting.rt", "change": "edited", "why": "Read each call as its `.rs` or `.rt` file does, and test those words, a macro's own words, keywords, marks and contracts written back (#112)"}
+  - {"path": "rattle/compiler/syntax/expand/tests/src/eased_words.rt", "change": "edited", "why": "Test that a `.rs` file reads `total_if`, `panics_only_if` and `prove!` as a `.rt` file does (#112)"}

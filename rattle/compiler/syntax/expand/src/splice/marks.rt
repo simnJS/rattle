@@ -5,10 +5,11 @@
 
 use crate::token::Tokens;
 use crate::{Error, Macro, docs};
-use syntax::{Input, Nonterminal, Piece, TokenBuf, TokenKind};
+use syntax::{Input, Nonterminal, Origin, Piece, TokenBuf, TokenKind};
 
 /// A macro could lose or move a contract in its arguments. Those needn't parse. In a `.rs` file a
-/// function's header has no clauses, so a word such as `spec` is only a name.
+/// function's header has no clauses, so a word such as `spec` is only a name. So is a `total_if`, a
+/// `panics_only_if` or a `prove` that the file itself has, though not one that a macro's rules wrote.
 pub(super) fn has_contract(arguments: &Tokens, is_rs: bool) -> bool {
     let mut is_in_header = false;
 
@@ -22,6 +23,7 @@ pub(super) fn has_contract(arguments: &Tokens, is_rs: bool) -> bool {
 
         match arguments.spelling(index) {
             "ensures" | "ghost" | "requires" if arguments.is(index, TokenKind::Identifier) => {}
+            "panics_only_if" | "prove" | "total_if" if is_rs && is_own_name(arguments, index) => {}
             "ensures" | "ghost" | "panics_only_if" | "requires" | "total_if" => return true,
             "always" | "canceled" | "spec"
                 if is_in_header
@@ -41,6 +43,12 @@ pub(super) fn has_contract(arguments: &Tokens, is_rs: bool) -> bool {
         }
     }
     false
+}
+
+/// Whether the caller's own text has this name. The rules of a `.rt` file's macro, which may write a clause
+/// for another macro to take, give their names a mark.
+fn is_own_name(arguments: &Tokens, index: usize) -> bool {
+    arguments.is(index, TokenKind::Identifier) && arguments.origin(index) == Origin::Source
 }
 
 fn next_word(arguments: &Tokens, index: usize) -> &str {
