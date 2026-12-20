@@ -341,6 +341,30 @@ fn an_item_in_a_body_ends_where_it_would_in_a_file() {
 }
 
 #[test]
+fn a_ghost_item_in_a_body_ends_at_its_semicolon() {
+    check_in_body("ghost x: { ℕ };");
+    check_in_body("ghost x: { ℕ } = { 1 };");
+    check_in_body("ghost x = { 1 };");
+    check_in_body("ghost { from a use b };");
+    // Each item keeps the space after it, as `fn` and `struct` show.
+    let text = "{ fn f() {} ghost x: { ℕ } = { 1 }; ghost { from a use b }; struct S {} a }";
+    let body = syntax::parse_body(text).expect("the body parses");
+    let mut written = String::new();
+    for found in body.items() {
+        written.push_str(found.written().as_str());
+        written.push('|');
+    }
+    assert_eq!(
+        written,
+        "fn f() {} |ghost x: { ℕ } = { 1 }; |ghost { from a use b }; |struct S {} |"
+    );
+    check(
+        "ghost x: { ℕ } = { 1 }; ghost { from a use b };",
+        "Ghost [x];GhostUse [ghost { from a use b };];",
+    );
+}
+
+#[test]
 fn an_impl_without_generics_may_start_with_a_qualified_path() {
     for text in [
         "impl <() as X>::V {}",

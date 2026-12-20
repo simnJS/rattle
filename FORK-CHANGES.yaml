@@ -557,3 +557,5 @@ files:
   - {"path": "rattle/library/third_party/rust/core/src/macros.rt", "change": "edited", "why": "Declare the built-in `include_bytes!` (#231)"}
   - {"path": "rattle/tests/dialect/scopes/src/literals.rs", "change": "edited", "why": "Test `include_bytes!` on bytes that are not text (#231)"}
   - {"path": "rattle/tests/unproved/sessions.sh", "change": "edited", "why": "Test an incremental rebuild after an included byte file changes (#231)"}
+  - {"path": "rattle/compiler/syntax/src/parser/item_text.rt", "change": "edited", "why": "A `ghost` item in a body ends at its `;`, not at its first braces (#116)"}
+  - {"path": "rattle/compiler/syntax/specs/ItemText.antt", "change": "edited", "why": "A `ghost` item in a body ends at its `;`, not at its first braces (#116)"}

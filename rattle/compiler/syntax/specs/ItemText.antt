@@ -23,6 +23,7 @@ ends_in_semicolon =
     next "use"
     or next "type"
     or next "static"
+    or next "ghost"
     or next "const" and (second_is Identifier or second "_")
 
 abbrev pub at_function : Test
