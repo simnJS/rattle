@@ -40,7 +40,7 @@ CRATES=(
   "datetime:datetime:"
   "jobs:jobs:datetime"
   "runtime:runtime:"
-  "server:server:http"
+  "server:server:http,runtime"
   "metrics:metrics:http,server"
   "client:client:http,ws,server"
   "middleware:middleware:http,server,compress"

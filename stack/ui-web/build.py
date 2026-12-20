@@ -20,7 +20,7 @@ def build(app, output, *, native=False, server=False):
         flags.append(f"--remap-path-prefix={HERE.parent}=stack")
         folders = ["ui", "ui-state", "json", "ui-web"]
         if native and server:
-            folders.extend(["http", "server"])
+            folders.extend(["http", "runtime", "server"])
         for folder in folders:
             name = folder.replace("-", "_")
             target = Path(work) / f"lib{name}.rlib"

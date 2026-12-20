@@ -60,6 +60,25 @@ server.serve(router)?;                   // returns once the stop is done
 
 SIGTERM doesn't stop it yet: std can't catch a signal, and `stack/` allows neither `unsafe` nor crates. So your program decides when to call `stop`, and one that can catch signals calls it from there.
 
+## Many connections on one thread (Unix)
+
+`serve` gives each connection a thread. `serve_async` serves them all on the one thread of [`runtime`](../runtime/README.md)'s `block_on`, a task for each connection, waiting on its non-blocking sockets ([#270](https://github.com/openrattleorg/rattle/issues/270)):
+
+```rust
+let listener = runtime::net::TcpListener::bind("127.0.0.1:8080")?;
+runtime::block_on(server::serve_async(listener, router))?;
+```
+
+It takes the same `Router<Handler>` and reads requests with the same code as `serve`: the heads, routes, bodies (chunked ones too), `Expect: 100-continue`, `HEAD`, `MAX_BODY`, `MAX_CONNECTIONS` and `TIMEOUT` of the tables above, with the same answers, and a handler that panics gets 500. A connection that stalls in its head, in its body or before its first byte holds up no other. This first version does less than `serve`:
+
+| `serve_async` | What happens |
+|---|---|
+| A second request on a connection | Not read: each connection carries one request, and its answer says `Connection: close`. A client sends the next one on a new connection |
+| A handler that answers with `Response::streaming(..)`, `streaming_sized(..)` or `switching(..)` | 501, with `Connection: close`: their pieces and the socket they hand over are blocking calls, which would hold every connection of the thread |
+| A handler that blocks (a sleep, a database call) | Holds every connection until it returns: handlers are the same plain functions as `serve`'s, and run on the runtime's thread. Keep them short |
+| A clean stop | None yet, and no `Stopper`. `serve_async` returns only when accepting fails; when `block_on` returns, the connections still open are dropped |
+| Windows | Not there: `runtime` has no sockets on Windows yet |
+
 ## HTTPS
 
 There is no TLS here yet ([the plan](../../rfcs/0000-https.md), [#271](https://github.com/openrattleorg/rattle/issues/271)). Until there is, put a reverse proxy in front that ends TLS: Caddy, nginx, or the load balancer of your cloud provider.
@@ -80,7 +99,7 @@ app.example.com {
 
 ## Tests
 
-Each case in the table above has a test, run over an in-memory pipe (a byte at a time and all at once) and over a real loopback socket.
+Each case in the table above has a test, run over an in-memory pipe (a byte at a time and all at once) and over a real loopback socket. `serve_async` has its own, over loopback, in `src/tests/asynchronous.rs`: three stalled connections and an ordinary request with a body answered beside them, every handler on the one thread, the refusals, one answer per connection, the connection limit, and a client that sends nothing, trickles its request or does not read its answer.
 
 ```sh
 stack/test.sh server

@@ -15,7 +15,7 @@ from test import browser  # noqa: E402
 
 # (folder, crate name), each built on the ones before it.
 CRATES = [("ui", "ui"), ("ui-state", "ui_state"), ("json", "json"), ("ui-web", "ui_web"), ("http", "http"),
-          ("ws", "ws"), ("server", "server"), ("client", "client"), ("ui-live", "ui_live")]
+          ("ws", "ws"), ("runtime", "runtime"), ("server", "server"), ("client", "client"), ("ui-live", "ui_live")]
 
 PAGE = """<!doctype html><meta charset="utf-8"><main></main>
 <script type="module">

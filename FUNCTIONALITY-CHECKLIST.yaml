@@ -1452,7 +1452,7 @@ rows:
     rust: "tokio + hyper"
     openrattle: "No"
     issue: 270
-    reason: "Needs lib-async-executor."
+    reason: "Partial: server::serve_async (Unix) serves every connection as a task on the one thread of stack/runtime, through the same head, route, body, limits and timeouts as serve; a stalled connection holds up no other (stack/server/src/tests/asynchronous.rs). Still missing: a second request on a connection (each is closed after one), streamed bodies and 101 (answered 501), async handlers (a handler that blocks holds the thread), a clean stop, and Windows sockets."
   - id: server-tls
     area: backend
     feature: "HTTPS (TLS 1.3)"

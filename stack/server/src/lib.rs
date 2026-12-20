@@ -52,6 +52,11 @@
 //! connection limit does not matter, the stop is checked before the limit.
 //! One case is lost on purpose: a request still in transit at the very
 //! moment of the stop may be dropped, as if it had come a moment later.
+//!
+//! `serve_async` (Unix, in `asynchronous.rs`, issue #270) serves on the one
+//! thread of `runtime::block_on`, a task for each connection, through the
+//! same reading of heads, routes, bodies and handlers as here. It answers one
+//! request per connection, and a 501 for a streamed body or a `101`.
 
 use http::chunked::{self, Decoder};
 use http::request::{parse, Framing, Parsed, Refused, Request};
@@ -64,6 +69,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+mod asynchronous;
+#[cfg(unix)]
+pub use asynchronous::serve_async;
 
 /// The largest body a request may carry.
 pub const MAX_BODY: usize = 1024 * 1024;
@@ -535,34 +545,16 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
         ticking = false;
     };
     *buffer = buffer.split_off(used);
-    let framing = request.framing().expect("parse checked it");
-    let length = if let Framing::Length(n) = framing { n } else { 0 };
-    // Past this line the body counts as unread, so each early answer below
-    // keeps the connection only when there is no body to leave behind.
-    let keep = framing == Framing::Length(0) && !request.wants_close();
-    let head = request.method == "HEAD";
-    let answer = |response| Ok(Some(Answer { response, head, keep }));
-    if length > MAX_BODY {
-        return Ok(Some(Answer { response: Response::text(413, "body too large"), head, keep: false }));
-    }
-    let method = if head { "GET" } else { request.method.as_str() };
-    let (found, params) = match router.find(method, &request.path) {
-        Found::Route(handler, params) => (handler, params),
-        Found::NotFound => return answer(Response::text(404, "not found")),
-        Found::NotAllowed(methods) => {
-            let allow = methods.join(", ");
-            return answer(Response::text(405, "method not allowed").header("Allow", &allow).expect("tokens"));
-        }
+    let (found, params) = match route(router, &request) {
+        Ok(found) => found,
+        Err(answer) => return Ok(Some(answer)),
     };
-    // A client that waits for `100 Continue` before it sends the body gets
-    // it now, once the head is known to be answerable (the early answers
-    // above are the final status it may get instead), and only when none of
-    // the body is here yet (RFC 9110 section 10.1.1).
-    let has_body = framing == Framing::Chunked || length > 0;
-    if has_body && buffer.is_empty() && request.expects_continue() {
+    if continues(&request, buffer) {
         put(stream, life, CONTINUE)?;
         stream.flush()?;
     }
+    let framing = request.framing().expect("parse checked it");
+    let length = if let Framing::Length(n) = framing { n } else { 0 };
     let body = if framing == Framing::Chunked {
         match read_chunked(stream, buffer, life, deadline)? {
             Ok(body) => body,
@@ -581,28 +573,84 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
         }
         body
     };
-    let call = Call { request: &request, params, body: &body, peer: life.peer };
+    Ok(Some(call(found, &request, params, &body, life.peer)))
+}
+
+/// The handler of a request's route, and the route's params, decoded.
+type Matched<'r> = (&'r Handler, Vec<(String, String)>);
+
+/// Where a request goes once its head is read: its route's handler, or the
+/// answer it gets at once, before any of its body is read (413, 404, 405).
+/// Both servers ask this, `serve` and `serve_async`.
+fn route<'r>(router: &'r Router<Handler>, request: &Request) -> Result<Matched<'r>, Answer> {
+    let framing = request.framing().expect("parse checked it");
+    let length = if let Framing::Length(n) = framing { n } else { 0 };
+    // Past this line the body counts as unread, so each early answer below
+    // keeps the connection only when there is no body to leave behind.
+    let keep = framing == Framing::Length(0) && !request.wants_close();
+    let head = request.method == "HEAD";
+    let answer = |response| Err(Answer { response, head, keep });
+    if length > MAX_BODY {
+        return Err(Answer { response: Response::text(413, "body too large"), head, keep: false });
+    }
+    let method = if head { "GET" } else { request.method.as_str() };
+    match router.find(method, &request.path) {
+        Found::Route(handler, params) => Ok((handler, params)),
+        Found::NotFound => answer(Response::text(404, "not found")),
+        Found::NotAllowed(methods) => {
+            let allow = methods.join(", ");
+            answer(Response::text(405, "method not allowed").header("Allow", &allow).expect("tokens"))
+        }
+    }
+}
+
+/// Whether a request that `route` let through gets `100 Continue` now,
+/// before its body is read: it waits for one, it has a body, and none of
+/// the body is here yet (RFC 9110 section 10.1.1). The early answers of
+/// `route` are the final status such a client may get instead.
+fn continues(request: &Request, buffer: &[u8]) -> bool {
+    let has_body = request.framing().expect("parse checked it") != Framing::Length(0);
+    has_body && buffer.is_empty() && request.expects_continue()
+}
+
+/// Calls the handler with the request and its whole body. A panic is a 500,
+/// and closes the connection.
+fn call(found: &Handler, request: &Request, params: Vec<(String, String)>, body: &[u8], peer: Option<SocketAddr>) -> Answer {
+    let head = request.method == "HEAD";
+    let call = Call { request, params, body, peer };
     match catch_unwind(AssertUnwindSafe(|| found(&call))) {
         Ok(response) => {
             // HTTP/1.0 has no chunks: a streamed body there ends with the connection.
             let response = if request.version == (1, 0) { response.until_close() } else { response };
-            Ok(Some(Answer { response, head, keep: !request.wants_close() }))
+            Answer { response, head, keep: !request.wants_close() }
         }
-        Err(_) => end(Response::text(500, "internal server error")),
+        Err(_) => Answer { response: Response::text(500, "internal server error"), head: false, keep: false },
+    }
+}
+
+/// What decodes a chunked request body, within `MAX_BODY`.
+fn chunked_body() -> Decoder {
+    Decoder::new(chunked::Limits::new(MAX_BODY))
+}
+
+/// The answer to a chunked body that the decoder refused.
+fn chunk_refusal(error: chunked::Error) -> Response {
+    match error {
+        chunked::Error::Malformed => Response::text(400, "bad chunked body"),
+        chunked::Error::BodyTooLarge => Response::text(413, "body too large"),
+        chunked::Error::LineTooLong => Response::text(431, "chunk line or trailers too large"),
     }
 }
 
 /// Reads a chunked body, leaving what follows it in `buffer`. The answer to
 /// send instead when it is refused, too large or ends early.
 fn read_chunked(stream: &mut impl Read, buffer: &mut Vec<u8>, life: &Life, deadline: Option<Instant>) -> io::Result<Result<Vec<u8>, Response>> {
-    let mut decoder = Decoder::new(chunked::Limits::new(MAX_BODY));
+    let mut decoder = chunked_body();
     let mut chunk = [0u8; 4096];
     loop {
         match decoder.feed(buffer) {
             Ok(used) => buffer.drain(..used),
-            Err(chunked::Error::Malformed) => return Ok(Err(Response::text(400, "bad chunked body"))),
-            Err(chunked::Error::BodyTooLarge) => return Ok(Err(Response::text(413, "body too large"))),
-            Err(chunked::Error::LineTooLong) => return Ok(Err(Response::text(431, "chunk line or trailers too large"))),
+            Err(error) => return Ok(Err(chunk_refusal(error))),
         };
         if decoder.is_done() {
             return Ok(Ok(decoder.into_body()));
