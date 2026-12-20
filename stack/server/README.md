@@ -69,13 +69,34 @@ let listener = runtime::net::TcpListener::bind("127.0.0.1:8080")?;
 runtime::block_on(server::serve_async(listener, router))?;
 ```
 
-It takes the same `Router<Handler>` and reads requests with the same code as `serve`: the heads, routes, bodies (chunked ones too), `Expect: 100-continue`, `HEAD`, `MAX_BODY`, `MAX_CONNECTIONS` and `TIMEOUT` of the tables above, with the same answers, and a handler that panics gets 500. A connection that stalls in its head, in its body or before its first byte holds up no other. This first version does less than `serve`:
+It takes the same `Router<Handler>` and reads requests with the same code as `serve`: the heads, routes, bodies (chunked ones too), `Expect: 100-continue`, `HEAD`, `MAX_BODY`, `MAX_CONNECTIONS` and `TIMEOUT` of the tables above, with the same answers, and a handler that panics gets 500. It keeps a connection as `serve` does: up to 100 requests, pipelined ones answered in order, closed with `Connection: close` in the last answer after the same requests (`Connection: close`, HTTP/1.0, a refused request, a 404 or 405 for a request that has a body, a panic, the 100th request), and after 10 s of silence between two. Every request of a kept connection has the limits and timeouts of the first, and a kept connection holds its place in `MAX_CONNECTIONS` between requests. A connection that stalls in its head, in its body or before its first byte holds up no other.
+
+### Handlers that wait
+
+A `Handler` runs to its end on the runtime's thread, so one that blocks (a sleep, a database call) holds every connection until it returns. An `AsyncHandler` gives a future instead, and holds none while it waits on a `runtime` timer or socket:
+
+```rust
+use server::async_handler;
+
+let router = Router::new().route("GET", "/hello/:name", async_handler(|call| Box::pin(async move {
+    runtime::sleep(std::time::Duration::from_millis(100)).await;
+    Response::text(200, &format!("hello, {}", call.param("name").unwrap()))
+})));
+runtime::block_on(server::serve_async(listener, router))?;
+```
+
+- The future gets the `Call` and may borrow it. Pass the closure to `async_handler`, which lets Rust see that borrow.
+- It is polled on the runtime's thread, so neither it nor the handler needs to be `Send`. Make such a router on the thread that serves it.
+- A panic, in the call or in the future, is a 500 that closes the connection.
+- A future has no deadline of its own, as a `Handler` has none: wrap a wait that could be long in `runtime::timeout`.
+- A router holds one kind of handler: `serve_async` takes any `Router<H>` where `H: Respond`, which both are. A plain function goes in a router of `AsyncHandler`s as `async_handler(|call| { let response = f(&call); Box::pin(std::future::ready(response)) })`.
+
+### What `serve_async` does not do yet
 
 | `serve_async` | What happens |
 |---|---|
-| A second request on a connection | Not read: each connection carries one request, and its answer says `Connection: close`. A client sends the next one on a new connection |
 | A handler that answers with `Response::streaming(..)`, `streaming_sized(..)` or `switching(..)` | 501, with `Connection: close`: their pieces and the socket they hand over are blocking calls, which would hold every connection of the thread |
-| A handler that blocks (a sleep, a database call) | Holds every connection until it returns: handlers are the same plain functions as `serve`'s, and run on the runtime's thread. Keep them short |
+| A `Handler` that blocks | Holds every connection until it returns. Write what waits as an `AsyncHandler` |
 | A clean stop | None yet, and no `Stopper`. `serve_async` returns only when accepting fails; when `block_on` returns, the connections still open are dropped |
 | Windows | Not there: `runtime` has no sockets on Windows yet |
 
@@ -99,7 +120,7 @@ app.example.com {
 
 ## Tests
 
-Each case in the table above has a test, run over an in-memory pipe (a byte at a time and all at once) and over a real loopback socket. `serve_async` has its own, over loopback, in `src/tests/asynchronous.rs`: three stalled connections and an ordinary request with a body answered beside them, every handler on the one thread, the refusals, one answer per connection, the connection limit, and a client that sends nothing, trickles its request or does not read its answer.
+Each case in the table above has a test, run over an in-memory pipe (a byte at a time and all at once) and over a real loopback socket. `serve_async` has its own, over loopback, in `src/tests/asynchronous.rs`: three stalled connections and an ordinary request with a body answered beside them, every handler on the one thread; two and three requests on one connection, pipelined ones (cut anywhere), the requests after which it closes and the 100th; the refusals, on a first request and on a later one; the connection limit, with a kept connection holding its place; a client that sends nothing (before its first request or between two), trickles a request or does not read an answer; and `AsyncHandler`s, one waiting on a timer and one on a socket while other connections are answered, one that uses its call after a wait, and one that panics.
 
 ```sh
 stack/test.sh server

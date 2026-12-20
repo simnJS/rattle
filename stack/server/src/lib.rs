@@ -55,8 +55,10 @@
 //!
 //! `serve_async` (Unix, in `asynchronous.rs`, issue #270) serves on the one
 //! thread of `runtime::block_on`, a task for each connection, through the
-//! same reading of heads, routes, bodies and handlers as here. It answers one
-//! request per connection, and a 501 for a streamed body or a `101`.
+//! same reading of heads, routes, bodies and handlers as here, and the same
+//! rules for keeping a connection. Its routes may also have an
+//! `AsyncHandler`, whose future waits beside the other connections. It
+//! answers a 501 for a streamed body or a `101`.
 
 use http::chunked::{self, Decoder};
 use http::request::{parse, Framing, Parsed, Refused, Request};
@@ -73,7 +75,7 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod asynchronous;
 #[cfg(unix)]
-pub use asynchronous::serve_async;
+pub use asynchronous::{async_handler, serve_async, AsyncHandler, LocalBoxFuture, Respond};
 
 /// The largest body a request may carry.
 pub const MAX_BODY: usize = 1024 * 1024;
@@ -577,12 +579,12 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
 }
 
 /// The handler of a request's route, and the route's params, decoded.
-type Matched<'r> = (&'r Handler, Vec<(String, String)>);
+type Matched<'r, H> = (&'r H, Vec<(String, String)>);
 
 /// Where a request goes once its head is read: its route's handler, or the
 /// answer it gets at once, before any of its body is read (413, 404, 405).
 /// Both servers ask this, `serve` and `serve_async`.
-fn route<'r>(router: &'r Router<Handler>, request: &Request) -> Result<Matched<'r>, Answer> {
+fn route<'r, H>(router: &'r Router<H>, request: &Request) -> Result<Matched<'r, H>, Answer> {
     let framing = request.framing().expect("parse checked it");
     let length = if let Framing::Length(n) = framing { n } else { 0 };
     // Past this line the body counts as unread, so each early answer below
@@ -616,16 +618,20 @@ fn continues(request: &Request, buffer: &[u8]) -> bool {
 /// Calls the handler with the request and its whole body. A panic is a 500,
 /// and closes the connection.
 fn call(found: &Handler, request: &Request, params: Vec<(String, String)>, body: &[u8], peer: Option<SocketAddr>) -> Answer {
-    let head = request.method == "HEAD";
     let call = Call { request, params, body, peer };
-    match catch_unwind(AssertUnwindSafe(|| found(&call))) {
-        Ok(response) => {
-            // HTTP/1.0 has no chunks: a streamed body there ends with the connection.
-            let response = if request.version == (1, 0) { response.until_close() } else { response };
-            Answer { response, head, keep: !request.wants_close() }
-        }
-        Err(_) => Answer { response: Response::text(500, "internal server error"), head: false, keep: false },
-    }
+    answered(request, catch_unwind(AssertUnwindSafe(|| found(&call))).ok())
+}
+
+/// The answer to `request` once its handler has given `response`, or None
+/// when it panicked: then a 500, which closes the connection. Both servers
+/// end a call here, `serve` and `serve_async`.
+fn answered(request: &Request, response: Option<Response>) -> Answer {
+    let Some(response) = response else {
+        return Answer { response: Response::text(500, "internal server error"), head: false, keep: false };
+    };
+    // HTTP/1.0 has no chunks: a streamed body there ends with the connection.
+    let response = if request.version == (1, 0) { response.until_close() } else { response };
+    Answer { response, head: request.method == "HEAD", keep: !request.wants_close() }
 }
 
 /// What decodes a chunked request body, within `MAX_BODY`.
