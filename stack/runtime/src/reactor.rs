@@ -11,6 +11,7 @@ use std::task::Waker;
 use std::time::Duration;
 
 /// What a socket is waited on for.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Interest {
     Read,
@@ -129,6 +130,7 @@ pub(crate) struct Reactor {
     /// One-shot: each is woken once, at the first wait it is ready in.
     #[cfg(unix)]
     waiting: Vec<(u64, std::os::fd::RawFd, Interest, Waker)>,
+    #[cfg(unix)]
     next_key: u64,
 }
 
