@@ -69,7 +69,7 @@ let listener = runtime::net::TcpListener::bind("127.0.0.1:8080")?;
 runtime::block_on(server::serve_async(listener, router))?;
 ```
 
-It takes the same `Router<Handler>` and reads requests with the same code as `serve`: the heads, routes, bodies (chunked ones too), `Expect: 100-continue`, `HEAD`, `MAX_BODY`, `MAX_CONNECTIONS` and `TIMEOUT` of the tables above, with the same answers, and a handler that panics gets 500. It keeps a connection as `serve` does: up to 100 requests, pipelined ones answered in order, closed with `Connection: close` in the last answer after the same requests (`Connection: close`, HTTP/1.0, a refused request, a 404 or 405 for a request that has a body, a panic, the 100th request), and after 10 s of silence between two. Every request of a kept connection has the limits and timeouts of the first, and a kept connection holds its place in `MAX_CONNECTIONS` between requests. A connection that stalls in its head, in its body or before its first byte holds up no other.
+It takes the same `Router<Handler>` and reads requests with the same code as `serve`: the heads, routes, bodies (chunked ones too), `Expect: 100-continue`, `HEAD`, `MAX_BODY`, `MAX_CONNECTIONS` and `TIMEOUT` of the tables above, with the same answers, and a handler that panics gets 500. It keeps a connection as `serve` does: up to 100 requests, pipelined ones answered in order, closed with `Connection: close` in the last answer after the same requests (`Connection: close`, HTTP/1.0, a refused request, a 404 or 405 for a request that has a body, a panic, a body that ends with the connection, the 100th request), after a streamed body cut short, and after 10 s of silence between two. Every request of a kept connection has the limits and timeouts of the first, and a kept connection holds its place in `MAX_CONNECTIONS` between requests. A connection that stalls in its head, in its body or before its first byte holds up no other.
 
 ### Handlers that wait
 
@@ -91,12 +91,50 @@ runtime::block_on(server::serve_async(listener, router))?;
 - A future has no deadline of its own, as a `Handler` has none: wrap a wait that could be long in `runtime::timeout`.
 - A router holds one kind of handler: `serve_async` takes any `Router<H>` where `H: Respond`, which both are. A plain function goes in a router of `AsyncHandler`s as `async_handler(|call| { let response = f(&call); Box::pin(std::future::ready(response)) })`.
 
+### Streamed answers
+
+`Response::streaming(..)` and `streaming_sized(..)` are written with the code `serve` writes them with, so the bytes and the cuts are the same: chunked for HTTP/1.1, until the connection closes for HTTP/1.0, nothing for `HEAD`, 204 and 304, exactly the promised length, a clean 500 when the first piece fails, and no end when a later one does. The socket waits, the thread does not:
+
+- A piece is pulled only once the last one is written, so a client that reads slowly slows the source, and one piece at a time is held.
+- Each piece must be taken within `TIMEOUT`. A client that stops reading is cut off then, and gives its place back.
+- The other connections go on between two pieces. The pieces come from an iterator, pulled on the runtime's thread: a source that blocks (a file read, a sleep) holds every connection for the time of one piece.
+
+### Switching protocols
+
+A takeover of `Response::switching` is given a blocking `std::net::TcpStream`, on a thread of its own; `serve_async` has neither. Give it `switching_async(response, then)` instead: `then` gets the socket, an `Upgraded`, and the bytes the client sent after its request, and its future runs as the connection's task, beside the other connections.
+
+```rust
+use server::{switching_async, Upgraded};
+
+let router = Router::new().route("GET", "/echo", Box::new(|_: &Call| {
+    let response = Response::new(101).header("Upgrade", "echo").unwrap();
+    switching_async(response, |socket: Upgraded, early: Vec<u8>| async move {
+        let _ = socket.write_all(&early).await;
+        let mut buffer = [0u8; 4096];
+        while let Ok(n @ 1..) = socket.read(&mut buffer).await {
+            if socket.write_all(&buffer[..n]).await.is_err() {
+                break;
+            }
+        }
+    })
+}) as Handler);
+```
+
+- Call it in a handler that `serve_async` runs, in a `Handler` or in an `AsyncHandler`'s future. Anywhere else nobody would take the socket, and it gives a 501.
+- A switch is refused as `serve` refuses it, with `Connection: close` and no `101`: 503 for `HEAD`, on a connection that closes anyway (`Connection: close`, HTTP/1.0, the 100th request) and past `MAX_UPGRADED` switched connections, and 501 for a takeover of `Response::switching`, which would block the thread.
+- A switched connection gives its place among the `MAX_CONNECTIONS` back. It holds one of the `MAX_UPGRADED` until its `Upgraded` is dropped, wherever the future moves it, and dropping it closes the connection.
+- `Upgraded::read` waits as long as the new protocol likes: wrap it in `runtime::timeout`. Each `Upgraded::write_all` must be taken whole within `TIMEOUT`, so a client that stops reading cannot hold the connection (the write timeout that `serve` leaves on its socket counts each wait instead). Write what is large in parts.
+- A panic in the future ends its connection only.
+- A WebSocket: `ws::blocking::Socket` needs a blocking stream, so over `Upgraded` drive `ws::connection::Connection` (bytes in, events and frames out) yourself. An async socket for it, in `ws`, is still to come.
+
 ### What `serve_async` does not do yet
 
 | `serve_async` | What happens |
 |---|---|
-| A handler that answers with `Response::streaming(..)`, `streaming_sized(..)` or `switching(..)` | 501, with `Connection: close`: their pieces and the socket they hand over are blocking calls, which would hold every connection of the thread |
+| A handler that answers with `Response::switching(..)` | 501, with `Connection: close`: its takeover blocks, and would hold every connection of the thread. Use `switching_async` |
 | A `Handler` that blocks | Holds every connection until it returns. Write what waits as an `AsyncHandler` |
+| A streamed body whose pieces wait (on an event, a database) | Not there: the pieces come from an iterator pulled on the runtime's thread, and one that blocks holds every connection for that piece |
+| A WebSocket over `Upgraded` | No async socket for it yet (`ws` has a blocking one): drive `ws::connection::Connection` over `Upgraded` |
 | A clean stop | None yet, and no `Stopper`. `serve_async` returns only when accepting fails; when `block_on` returns, the connections still open are dropped |
 | Windows | Not there: `runtime` has no sockets on Windows yet |
 
@@ -120,7 +158,7 @@ app.example.com {
 
 ## Tests
 
-Each case in the table above has a test, run over an in-memory pipe (a byte at a time and all at once) and over a real loopback socket. `serve_async` has its own, over loopback, in `src/tests/asynchronous.rs`: three stalled connections and an ordinary request with a body answered beside them, every handler on the one thread; two and three requests on one connection, pipelined ones (cut anywhere), the requests after which it closes and the 100th; the refusals, on a first request and on a later one; the connection limit, with a kept connection holding its place; a client that sends nothing (before its first request or between two), trickles a request or does not read an answer; and `AsyncHandler`s, one waiting on a timer and one on a socket while other connections are answered, one that uses its call after a wait, and one that panics.
+Each case in the table above has a test, run over an in-memory pipe (a byte at a time and all at once) and over a real loopback socket. `serve_async` has its own, over loopback, in `src/tests/asynchronous.rs`: three stalled connections and an ordinary request with a body answered beside them, every handler on the one thread; two and three requests on one connection, pipelined ones (cut anywhere), the requests after which it closes and the 100th; the refusals, on a first request and on a later one; the connection limit, with a kept connection holding its place; a client that sends nothing (before its first request or between two), trickles a request or does not read an answer; and `AsyncHandler`s, one waiting on a timer and one on a socket while other connections are answered, one that uses its call after a wait, and one that panics. `src/tests/asynchronous/streamed.rs` has the streamed answers of `serve`'s tests again over `serve_async`, a 64 MiB body that the client stops reading and then reads slowly while other connections are answered (the source is never far ahead of the reader), a slow source that holds the others for one piece, and a client that stops reading, cut at the timeout, whose place comes back. `src/tests/asynchronous/switch.rs` has a WebSocket echo written by hand from RFC 6455 (its first frame sent with the handshake, an ordinary request answered while it waits, then the closing handshake and the end of the connection), the place of a switched connection and its limit, the switches that are refused, a write on a switched socket cut at the timeout, a takeover that panics, and the takeovers that must not run.
 
 ```sh
 stack/test.sh server

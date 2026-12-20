@@ -6,10 +6,14 @@
 //! for when it closes; the connection limit, which a kept connection counts
 //! in; and the timeouts, for a client that sends nothing (before its first
 //! request or between two), one that trickles a request and one that does
-//! not read its answer.
+//! not read its answer. Streamed answers are in `streamed`, and the `101`
+//! that hands a socket over in `switch`.
+
+mod streamed;
+mod switch;
 
 use super::{answers, read_answer, status, HEAVY};
-use crate::asynchronous::serve_with;
+use crate::asynchronous::{serve_with, Limits, LIMITS};
 use crate::{async_handler, serve_async, AsyncHandler, Call, Handler, Respond, CONTINUE, MAX_BODY, MAX_CONNECTIONS, MAX_REQUESTS, TIMEOUT};
 use http::request::MAX_HEAD;
 use http::response::Response;
@@ -54,8 +58,6 @@ fn router(seen: &Seen) -> Router<Handler> {
         }) as Handler)
         .route("GET", "/who", Box::new(|call: &Call| Response::text(200, &format!("{:?}", call.peer))) as Handler)
         .route("GET", "/panic", Box::new(|_: &Call| -> Response { panic!("handler bug") }) as Handler)
-        .route("GET", "/stream", Box::new(|_: &Call| Response::streaming(200, std::iter::once(Ok(b"piece".to_vec())))) as Handler)
-        .route("GET", "/switch", Box::new(|_: &Call| Response::new(101).switching(|_, _| {})) as Handler)
         .route("GET", "/big", Box::new(|_: &Call| {
             let mut big = Response::new(200);
             big.body = vec![b'x'; BIG];
@@ -122,12 +124,22 @@ fn start(router: Router<Handler>, limit: Option<Duration>) -> (SocketAddr, Threa
 /// `start` for a router made on the server's thread, as one of
 /// `AsyncHandler`s, which stay on their thread, has to be.
 fn start_with<H: Respond + 'static>(make: impl FnOnce() -> Router<H> + Send + 'static, limit: Option<Duration>) -> (SocketAddr, ThreadId) {
+    match limit {
+        None => {
+            let listener = runtime::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || runtime::block_on(serve_async(listener, make())));
+            (address, server.thread().id())
+        }
+        Some(timeout) => start_within(make, Limits { timeout, ..LIMITS }),
+    }
+}
+
+/// `start_with` within `limits`.
+fn start_within<H: Respond + 'static>(make: impl FnOnce() -> Router<H> + Send + 'static, limits: Limits) -> (SocketAddr, ThreadId) {
     let listener = runtime::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || match limit {
-        None => runtime::block_on(serve_async(listener, make())),
-        Some(limit) => runtime::block_on(serve_with(listener, make(), limit)),
-    });
+    let server = std::thread::spawn(move || runtime::block_on(serve_with(listener, make(), limits)));
     (address, server.thread().id())
 }
 
@@ -350,17 +362,6 @@ fn a_panicking_handler_gets_500_and_the_server_goes_on() {
     assert_eq!(status(&out), "500", "{out}");
     assert!(out.contains("Connection: close\r\n"), "{out}");
     assert_eq!(ask(address, HI.as_bytes()), ok("hi"));
-}
-
-#[test]
-fn what_this_server_cannot_send_yet_gets_501_and_closes_the_connection() {
-    let (address, _) = start(router(&Seen::default()), None);
-    for path in ["/stream", "/switch"] {
-        // The request behind it is not answered.
-        let out = ask(address, format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n{HI}").as_bytes());
-        assert_eq!((answers(&out), status(&out)), (1, "501"), "{path}: {out}");
-        assert!(out.contains("Connection: close\r\n"), "{path}: {out}");
-    }
 }
 
 #[test]

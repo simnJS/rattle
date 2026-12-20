@@ -55,10 +55,12 @@
 //!
 //! `serve_async` (Unix, in `asynchronous.rs`, issue #270) serves on the one
 //! thread of `runtime::block_on`, a task for each connection, through the
-//! same reading of heads, routes, bodies and handlers as here, and the same
-//! rules for keeping a connection. Its routes may also have an
-//! `AsyncHandler`, whose future waits beside the other connections. It
-//! answers a 501 for a streamed body or a `101`.
+//! same reading of heads, routes, bodies and handlers as here, the same
+//! rules for keeping a connection, and the same steps for a streamed body
+//! (`Streamed`). Its routes may also have an `AsyncHandler`, whose future
+//! waits beside the other connections. A `101` hands its socket over to a
+//! future (`switching_async`); a takeover of `switching`, which blocks, gets
+//! a 501 there.
 
 use http::chunked::{self, Decoder};
 use http::request::{parse, Framing, Parsed, Refused, Request};
@@ -75,7 +77,7 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod asynchronous;
 #[cfg(unix)]
-pub use asynchronous::{async_handler, serve_async, AsyncHandler, LocalBoxFuture, Respond};
+pub use asynchronous::{async_handler, serve_async, switching_async, AsyncHandler, LocalBoxFuture, Respond, Upgraded};
 
 /// The largest body a request may carry.
 pub const MAX_BODY: usize = 1024 * 1024;
@@ -675,48 +677,101 @@ fn pull(response: &Response) -> Option<io::Result<Vec<u8>>> {
     catch_unwind(AssertUnwindSafe(|| response.next_piece())).unwrap_or_else(|_| Some(Err(io::Error::other("a piece panicked"))))
 }
 
-/// Writes a streamed response. False when it was cut short or refused. The
-/// first piece is read before the head is written, so that its failure is
-/// a clean 500, not a 200 that stops.
-fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head: bool) -> io::Result<bool> {
-    let has_body = !head && response.has_body();
-    let mut next = if has_body { Some(pull(response)) } else { None };
-    if let Some(Some(Err(_))) = next {
-        put(stream, life, &closing(Response::text(500, "internal server error")).to_bytes())?;
-        stream.flush()?;
-        return Ok(false);
+/// A streamed response as the bytes to write, one step at a time: the head,
+/// each piece (as a chunk, or as it is within a promised length), then the
+/// end. The next piece is pulled only when the last one is written, so a
+/// slow reader slows the source and one piece at a time is held. Both
+/// servers write a streamed answer with it, `serve` and `serve_async`.
+struct Streamed<'r> {
+    response: &'r Response,
+    /// The request was `HEAD`: no piece is read.
+    head: bool,
+    /// The head is written (or refused).
+    started: bool,
+    /// A piece pulled already: the first, pulled before the head.
+    next: Option<Option<io::Result<Vec<u8>>>>,
+    /// The bytes of the body given out so far.
+    sent: u64,
+}
+
+/// What a streamed response writes next.
+enum Step {
+    /// These bytes (maybe none), and more after them.
+    More(Vec<u8>),
+    /// These bytes (maybe none), and the answer is whole.
+    Whole(Vec<u8>),
+    /// These bytes (maybe none), and no more: the body is cut short or
+    /// refused, and the connection must close.
+    Cut(Vec<u8>),
+}
+
+impl<'r> Streamed<'r> {
+    fn new(response: &'r Response, head: bool) -> Streamed<'r> {
+        Streamed { response, head, started: false, next: None, sent: 0 }
     }
-    put(stream, life, &response.to_head_bytes())?;
-    stream.flush()?;
-    if !has_body {
-        return Ok(true);
-    }
-    let promised = response.promised_length();
-    let mut sent: u64 = 0;
-    loop {
-        match next.take().unwrap_or_else(|| pull(response)) {
+
+    /// The next step. The first piece is read before the head is written,
+    /// so that its failure is a clean 500, not a 200 that stops.
+    fn step(&mut self) -> Step {
+        let response = self.response;
+        if !self.started {
+            self.started = true;
+            let has_body = !self.head && response.has_body();
+            if !has_body {
+                return Step::Whole(response.to_head_bytes());
+            }
+            let first = pull(response);
+            if let Some(Err(_)) = first {
+                return Step::Cut(closing(Response::text(500, "internal server error")).to_bytes());
+            }
+            self.next = Some(first);
+            return Step::More(response.to_head_bytes());
+        }
+        let promised = response.promised_length();
+        match self.next.take().unwrap_or_else(|| pull(response)) {
             Some(Ok(piece)) => {
-                sent += piece.len() as u64;
+                self.sent += piece.len() as u64;
+                let sent = self.sent;
                 if promised.is_some_and(|promised| sent > promised) {
-                    return Ok(false);
+                    return Step::Cut(Vec::new());
                 }
-                let bytes = if response.is_chunked() { http::response::chunk(&piece) } else { piece };
-                if !bytes.is_empty() {
-                    put(stream, life, &bytes)?;
-                    stream.flush()?;
-                }
+                Step::More(if response.is_chunked() { http::response::chunk(&piece) } else { piece })
             }
             None => {
+                let sent = self.sent;
                 if promised.is_some_and(|promised| sent < promised) {
-                    return Ok(false);
+                    return Step::Cut(Vec::new());
                 }
-                if response.is_chunked() {
-                    put(stream, life, LAST_CHUNK)?;
-                    stream.flush()?;
-                }
-                return Ok(true);
+                Step::Whole(if response.is_chunked() { LAST_CHUNK.to_vec() } else { Vec::new() })
             }
-            Some(Err(_)) => return Ok(false),
+            Some(Err(_)) => Step::Cut(Vec::new()),
+        }
+    }
+}
+
+impl Step {
+    /// The bytes to write, and then: None for more, or whether the answer
+    /// is whole.
+    fn split(self) -> (Vec<u8>, Option<bool>) {
+        match self {
+            Step::More(bytes) => (bytes, None),
+            Step::Whole(bytes) => (bytes, Some(true)),
+            Step::Cut(bytes) => (bytes, Some(false)),
+        }
+    }
+}
+
+/// Writes a streamed response. False when it was cut short or refused.
+fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head: bool) -> io::Result<bool> {
+    let mut streamed = Streamed::new(response, head);
+    loop {
+        let (bytes, end) = streamed.step().split();
+        if !bytes.is_empty() {
+            put(stream, life, &bytes)?;
+            stream.flush()?;
+        }
+        if let Some(whole) = end {
+            return Ok(whole);
         }
     }
 }
