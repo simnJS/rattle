@@ -17,15 +17,15 @@ error: computing this constant reads a static that holds a cell
    | ^
 
 error: computing this constant reads a static that holds a cell
-  --> constant_reads_cell.rt:25:34
-   |
-25 | static IN_A_LENGTH: &[u8] = &[0; MIXED.1 as usize];
-   |                                  ^^^^^^^^^^^^^^^^
-
-error: computing this constant reads a static that holds a cell
   --> constant_reads_cell.rt:24:1
    |
 24 | static IN_A_BLOCK: fn() -> Count = || const { Count(MIXED.1) };
    | ^
+
+error: computing this constant reads a static that holds a cell
+  --> constant_reads_cell.rt:25:34
+   |
+25 | static IN_A_LENGTH: &[u8] = &[0; MIXED.1 as usize];
+   |                                  ^^^^^^^^^^^^^^^^
 
 found 5 errors

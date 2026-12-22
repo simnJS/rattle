@@ -13,6 +13,8 @@ mod dependencies;
 #[cfg(test)]
 mod edits;
 #[cfg(test)]
+mod failed_constants;
+#[cfg(test)]
 mod ids;
 #[cfg(test)]
 mod lasting;

@@ -1,0 +1,13 @@
+error: expected `u8`, found `u32`
+ --> failed_and_used.rt:8:18
+  |
+8 |     let _y: u8 = 1u32;
+  |                  ^^^^
+
+error: expected `u8`, found `usize`
+  --> failed_and_used.rt:25:18
+   |
+25 |     let _x: u8 = BROKEN;
+   |                  ^^^^^^
+
+found 2 errors

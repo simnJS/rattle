@@ -1,0 +1,22 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A constant that fails inside a function's header or an impl's leaves the bodies in that item to be
+//! checked.
+
+struct Room<const N: usize>;
+
+fn in_a_header(_x: [u8; 1 / 0]) -> u8 {
+    true
+}
+
+impl Room<{ 1 / 0 }> {
+    fn method() -> u8 {
+        true
+    }
+}
+
+fn in_a_block() -> u8 {
+    const { 1 / 0 };
+    true
+}

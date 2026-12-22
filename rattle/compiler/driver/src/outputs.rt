@@ -168,6 +168,16 @@ impl Session {
         Ok(units(&check_all(self, pool)?))
     }
 
+    /// The errors of all the bodies, as [`Self::check`] gives them, for a crate whose scope is in
+    /// place though some of its constants failed.
+    pub(crate) fn body_errors(&mut self, pool: &Pool) -> Errors {
+        let batches = self.all_batches();
+        match check(self, &batches, pool) {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors,
+        }
+    }
+
     /// It is `None` unless the batch has been checked since the crate last resolved.
     pub fn mir(&self, batch: ItemId) -> Option<&Unit> {
         Some(&self.find(Key::Mir(batch))?.mir().unit)

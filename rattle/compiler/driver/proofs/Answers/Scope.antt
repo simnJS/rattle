@@ -118,9 +118,9 @@ scope-ill_kinded-loop-location-preserved known =
       rw known.in-Some.is at known.next.ensures.value.lower in
     loops.counted_step location-loop location-steps grind_qf
 
-pub scope-impl-Session-resolve-set-requires-clause-named :
-    goal.scope-impl-Session-resolve-set-requires-clause-named-goal
-scope-impl-Session-resolve-set-requires-clause-named known =
+pub scope-impl-Session-resolve_scope-set-requires-clause-named :
+    goal.scope-impl-Session-resolve_scope-set-requires-clause-named-goal
+scope-impl-Session-resolve_scope-set-requires-clause-named known =
     let inputs = known.after-if-may_move.self.engine.inputs in
     bridge.but known.may_move.result (
       simp known.may_move.is
@@ -131,9 +131,9 @@ scope-impl-Session-resolve-set-requires-clause-named known =
                   known.computable_batches.ensures.value))),
           refl))
 
-pub scope-impl-Session-resolve-invariant_of-self-3 :
-    goal.scope-impl-Session-resolve-invariant_of-self-3-goal
-scope-impl-Session-resolve-invariant_of-self-3 known = elim known.if-not-matches.branch [
+pub scope-impl-Session-resolve_scope-invariant_of-self-3 :
+    goal.scope-impl-Session-resolve_scope-invariant_of-self-3-goal
+scope-impl-Session-resolve_scope-invariant_of-self-3 known = elim known.if-not-matches.branch [
   | inl way ↦ rw way.self-is (record {
     has_inputs =
         HasInputs-kept way.set.ensures.kept way.ranges-returned-self-3.self-invariant.has_inputs;

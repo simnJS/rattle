@@ -1,0 +1,129 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A constant that fails leaves the bodies to be checked, but the crate still gives no output (#1093).
+
+use crate::edits::build;
+use driver::Session;
+use engine::Mode;
+use files::Memory;
+use limits::{CompilationConfig, EffortConfig};
+use pool::Pool;
+
+const ROOT: &str = "src/lib.rt";
+
+const INNER: &str = "src/inner.rt";
+
+/// With this name, the crate needs no `core`.
+fn open(mode: Mode) -> Session {
+    Session::new(
+        mode,
+        "std",
+        CompilationConfig::default(),
+        EffortConfig::default(),
+        Vec::new(),
+        &[],
+    )
+}
+
+/// The root uses a scalar, a length and a value that has a static, all from the inner module.
+fn root(body: &str) -> String {
+    let uses =
+        "fn scalar() -> usize { inner::SIZE } fn length(x: *const u8) { let _x = x as *const [u8; inner::SIZE]; } fn value() -> [u8; 2] { inner::PAIR }";
+    let header = "pub struct Room([u8; inner::SIZE]); static COPY: [u8; 2] = inner::PAIR;";
+    format!("mod inner; {header} {uses} fn other() -> u8 {{ {body} }}")
+}
+
+fn inner(size: &str, pair: &str) -> String {
+    format!("pub const SIZE: usize = {{ {size} }}; pub const PAIR: [u8; 2] = {{ {pair} }};")
+}
+
+#[test]
+fn a_session_forgets_what_a_failed_constant_left() {
+    let mut session = open(Mode::Incremental);
+    let (size, pair, wrong) = ("4", "[1, 2]", "let _x: u8 = true;");
+    let (bad_size, bad_pair) = (format!("{wrong} {size}"), format!("{wrong} {pair}"));
+    for (body, size, pair, compiles) in [
+        ("1", size, pair, true),
+        ("1", bad_size.as_str(), pair, false),
+        ("1", size, pair, true),
+        ("1", "5", pair, true),
+        ("1", "5", bad_pair.as_str(), false),
+        ("true", "5", bad_pair.as_str(), false),
+        ("2", "5", bad_pair.as_str(), false),
+        ("2", "5", "[3, 4]", true),
+        ("true", bad_size.as_str(), bad_pair.as_str(), false),
+        ("true", "6", pair, false),
+        ("3", "6", pair, true),
+    ] {
+        let mut files = Memory::new();
+        files.insert(ROOT, root(body).as_bytes().to_vec());
+        files.insert(INNER, inner(size, pair).as_bytes().to_vec());
+        let clean = build(&mut open(Mode::OneShot), &files);
+        assert_eq!(clean.is_ok(), compiles, "{:?}", clean.as_ref().err());
+        assert_eq!(build(&mut session, &files), clean);
+    }
+}
+
+#[test]
+fn a_session_that_starts_with_a_failed_constant_recovers() {
+    let mut session = open(Mode::Incremental);
+    for (size, compiles) in [("let _x: u8 = true; 4", false), ("4", true)] {
+        let mut files = Memory::new();
+        files.insert(ROOT, root("1").as_bytes().to_vec());
+        files.insert(INNER, inner(size, "[1, 2]").as_bytes().to_vec());
+        let clean = build(&mut open(Mode::OneShot), &files);
+        assert_eq!(clean.is_ok(), compiles, "{:?}", clean.as_ref().err());
+        assert_eq!(build(&mut session, &files), clean);
+    }
+}
+
+/// Each is asked for twice, as the second time finds what the first left in the session.
+#[test]
+fn no_output_comes_of_a_failed_constant() {
+    let pool = Pool::new(1);
+    let text = "const FIRST: u8 = { let _x: u8 = true; 0 }; pub fn f() -> u8 { 1 }";
+    let mut files = Memory::new();
+    files.insert(ROOT, text.as_bytes().to_vec());
+    for mode in [Mode::OneShot, Mode::Incremental] {
+        let mut session = open(mode);
+        assert!(session.load(&files, ROOT, &pool).is_ok());
+        for _ in 0..2 {
+            assert!(session.resolve(&pool).is_err());
+            assert!(session.check(&pool).is_err());
+            assert!(session.check_declarations(&pool).is_err());
+            assert!(session.interface(&pool).is_err());
+            assert!(session.interface_items(&pool).is_err());
+            assert!(session.codegen_interface(&pool).is_err());
+            assert!(session.prepare_code(&pool).is_err());
+            assert!(session.object(&pool).is_err());
+            assert!(session.shims(&pool).is_err());
+            assert!(!session.keeps_outputs(&pool));
+            assert!(session.resolve_for_proofs(&pool).is_err());
+        }
+    }
+}
+
+/// The errors of the inner module don't come between those of the root.
+#[test]
+fn errors_come_in_source_order_file_by_file() {
+    let (pool, wrong) = (Pool::new(1), "{ let _x: u8 = true; 0 }");
+    let mut files = Memory::new();
+    let text =
+        format!("mod inner; fn f() -> u8 {wrong} const A: u8 = {wrong}; fn g() -> u8 {wrong}");
+    files.insert(ROOT, text.as_bytes().to_vec());
+    files.insert(INNER, text.replace("mod inner; ", "").as_bytes().to_vec());
+    let mut session = open(Mode::OneShot);
+    assert!(session.load(&files, ROOT, &pool).is_ok());
+    let Err(errors) = session.check(&pool) else {
+        panic!("it compiles");
+    };
+
+    assert_eq!(errors.len(), 6);
+    for file in errors.chunks(3) {
+        assert!(file.iter().all(|it| it.module() == file[0].module()));
+        assert!(file[0].span().start() < file[1].span().start());
+        assert!(file[1].span().start() < file[2].span().start());
+    }
+    assert!(errors[0].module() != errors[3].module());
+}

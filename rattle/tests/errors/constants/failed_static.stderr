@@ -1,0 +1,19 @@
+error: expected `u8`, found `u32`
+ --> failed_static.rt:8:18
+  |
+8 |     let _y: u8 = 1u32;
+  |                  ^^^^
+
+error: computing this constant faulted: DivisionByZero
+  --> failed_static.rt:12:1
+   |
+12 | const FIRST: u32 = 1 / 0;
+   | ^
+
+error: expected `u8`, found `bool`
+  --> failed_static.rt:19:5
+   |
+19 |     true
+   |     ^^^^
+
+found 3 errors

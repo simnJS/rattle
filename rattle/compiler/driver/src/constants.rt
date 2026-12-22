@@ -82,6 +82,9 @@ pub struct Computing {
     pub(crate) reads: Vec<ItemId>,
     /// The ids of the parts that were made up for them.
     pub(crate) claims: Vec<Claim>,
+    /// The errors of the constants that the last round couldn't compute. The crate fails with them,
+    /// but every other item has resolved, so the bodies are checked too and their errors join these.
+    pub(crate) failed: Vec<Diagnostic>,
 }
 
 /// Where an item is written.
@@ -164,6 +167,7 @@ impl Computing {
             files: HashSet::new(),
             reads: Vec::new(),
             claims: Vec::new(),
+            failed: Vec::new(),
         }
     }
 
@@ -377,12 +381,9 @@ pub fn resolve_and_compute(
                     &scope.definitions,
                 ).place_all(&scope.computing.unmet));
             }
-            let errors = round.finish(session, &mut scope, &wanted);
-            return if errors.is_empty() {
-                Ok((scope, members))
-            } else {
-                Err(errors)
-            };
+            // The crate fails with these errors, but they leave the other items to check.
+            scope.computing.failed = round.finish(session, &mut scope, &wanted);
+            return Ok((scope, members));
         }
 
         let found = computed.len();

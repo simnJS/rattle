@@ -1,0 +1,25 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Two constants that fail in different ways each give their error once, between the bodies' errors.
+
+fn first() -> bool {
+    1
+}
+
+const WRONG_TYPE: u32 = {
+    let _y: u8 = 1u32;
+    0
+};
+
+fn second() -> u8 {
+    true
+}
+
+const FAULTS: u32 = 1 / 0;
+
+fn third(value: Option<u8>) -> u8 {
+    match value {
+        Some(byte) => byte,
+    }
+}

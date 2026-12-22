@@ -1,0 +1,27 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A use of a constant whose own body failed adds no error, as in rustc, in a body or in a type. The
+//! other errors of those bodies are still reported.
+
+const BROKEN: usize = {
+    let _y: u8 = 1u32;
+    4
+};
+
+struct Holder {
+    bytes: [u8; BROKEN],
+}
+
+fn adds() -> usize {
+    BROKEN + 1
+}
+
+fn fills() -> [u8; BROKEN] {
+    [0; BROKEN]
+}
+
+fn also_wrong() -> usize {
+    let _x: u8 = BROKEN;
+    BROKEN
+}

@@ -1,0 +1,31 @@
+error: expected `bool`, found `i32`
+ --> two_failed.rt:7:5
+  |
+7 |     1
+  |     ^
+
+error: expected `u8`, found `u32`
+  --> two_failed.rt:11:18
+   |
+11 |     let _y: u8 = 1u32;
+   |                  ^^^^
+
+error: expected `u8`, found `bool`
+  --> two_failed.rt:16:5
+   |
+16 |     true
+   |     ^^^^
+
+error: computing this constant faulted: DivisionByZero
+  --> two_failed.rt:19:1
+   |
+19 | const FAULTS: u32 = 1 / 0;
+   | ^
+
+error: this `match` doesn't cover `Option::None`
+  --> two_failed.rt:22:11
+   |
+22 |     match value {
+   |           ^^^^^
+
+found 5 errors

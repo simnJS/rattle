@@ -288,8 +288,8 @@ files:
   - {"path": "rattle/compiler/syntax/expand/src/conditions.rt", "change": "edited", "why": "`Configuration::has_lossy_casts`, for an unproved build's `as`"}
   - {"path": "rattle/compiler/driver/src/modules/included.rt", "change": "edited", "why": "`include_str!` keeps a U+FEFF at the start of its file, as in rustc (#291)"}
   - {"path": "rattle/compiler/driver/src/session.rt", "change": "edited", "why": "The session holds the target (#294)"}
-  - {"path": "rattle/compiler/driver/src/outputs.rt", "change": "edited", "why": "A crate's `#![targets]` is checked against the session's target, not always Linux (#294)"}
-  - {"path": "rattle/compiler/driver/tests/src/lib.rt", "change": "edited", "why": "Run the tests of the twin rule (#294), of a source's byte order mark (#291), of the Windows spelling of source roots (#291) and of `build` refusing the Windows target and of `link` taking it (#294)"}
+  - {"path": "rattle/compiler/driver/src/outputs.rt", "change": "edited", "why": "A crate's `#![targets]` is checked against the session's target, not always Linux (#294); `body_errors` gives every body's errors, for a crate whose constants failed (#1093)"}
+  - {"path": "rattle/compiler/driver/tests/src/lib.rt", "change": "edited", "why": "Run the tests of the twin rule (#294), of a source's byte order mark (#291), of the Windows spelling of source roots (#291) and of `build` refusing the Windows target and of `link` taking it (#294); run the tests of constants that fail (#1093)"}
   - {"path": "rattle/tests/unproved/BUILD.bazel", "change": "edited", "why": "Run the test of `--target`, the test of the Windows part of `std` (which also checks the closed list of Windows imports against it), the test of the Windows twins of `std::path` and the test of the directory calls of the Windows part (#294); run the test of `as` in unproved builds"}
   - {"path": "rattle/compiler/driver/src/modules/again.rt", "change": "edited", "why": "A reload checks the files with the same rule (#294)"}
   - {"path": "antt/crates/antt/tests/mutual_confirmation_cost.rs", "change": "edited", "why": "Mutual blocks cut by call components (#488): the side without sibling calls keeps its three functions joined in a ring, so both sides are still one whole block"}
@@ -583,3 +583,10 @@ files:
   - {"path": "rattle/tests/unproved/sessions.sh", "change": "edited", "why": "Test an incremental rebuild after an included byte file changes (#231)"}
   - {"path": "rattle/compiler/syntax/src/parser/item_text.rt", "change": "edited", "why": "Treat `ghost` items as semicolon-terminated, so an item scanner does not cut them at their first brace group (#116)"}
   - {"path": "rattle/compiler/syntax/specs/ItemText.antt", "change": "edited", "why": "The spec of the same change: `ends_in_semicolon` includes `ghost` (#116)"}
+  - {"path": "rattle/compiler/driver/src/constants.rt", "change": "edited", "why": "A constant that fails keeps its errors in the scope instead of stopping the crate's resolution, so the bodies are checked too (#1093)"}
+  - {"path": "rattle/compiler/driver/src/scope.rt", "change": "edited", "why": "If constants failed, `resolve` checks every body and fails with their errors and the constants', in source order (#1093)"}
+  - {"path": "rattle/compiler/driver/proofs/Answers/Scope.antt", "change": "edited", "why": "Two answers follow `Session::resolve`'s old body to its new name, `resolve_scope` (#1093)"}
+  - {"path": "rattle/tests/errors/dialect/addresses.stderr", "change": "edited", "why": "The constants' errors now come in source order among the bodies' (#1093)"}
+  - {"path": "rattle/tests/errors/dialect/constants.stderr", "change": "edited", "why": "The constants' errors now come in source order among the bodies' (#1093)"}
+  - {"path": "rattle/tests/errors/operations/constant_reads_cell.stderr", "change": "edited", "why": "The constants' errors now come in source order among the bodies' (#1093)"}
+  - {"path": "rattle/tests/errors/traits/from_sized.stderr", "change": "edited", "why": "The constants' errors now come in source order among the bodies' (#1093)"}

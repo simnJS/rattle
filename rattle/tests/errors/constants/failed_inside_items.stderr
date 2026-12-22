@@ -1,0 +1,31 @@
+error: computing this constant faulted: DivisionByZero
+ --> failed_inside_items.rt:9:25
+  |
+9 | fn in_a_header(_x: [u8; 1 / 0]) -> u8 {
+  |                         ^^^^^
+
+error: expected `u8`, found `bool`
+  --> failed_inside_items.rt:10:5
+   |
+10 |     true
+   |     ^^^^
+
+error: computing this constant faulted: DivisionByZero
+  --> failed_inside_items.rt:13:13
+   |
+13 | impl Room<{ 1 / 0 }> {
+   |             ^^^^^
+
+error: expected `u8`, found `bool`
+  --> failed_inside_items.rt:15:9
+   |
+15 |         true
+   |         ^^^^
+
+error: expected `u8`, found `bool`
+  --> failed_inside_items.rt:21:5
+   |
+21 |     true
+   |     ^^^^
+
+found 5 errors

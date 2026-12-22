@@ -1,14 +1,14 @@
 error: only a `const fn` can be called here, and no thread local can be used
-  --> from_sized.rt:36:45
-   |
-36 | const BAD_CONSTANT: Box<dyn Shape + Drop> = Side(2);
-   |                                             ^^^^^^^
-
-error: only a `const fn` can be called here, and no thread local can be used
   --> from_sized.rt:35:51
    |
 35 | static BAD_STATIC: Box<dyn Shape + Drop + Sync> = Side(1);
    |                                                   ^^^^^^^
+
+error: only a `const fn` can be called here, and no thread local can be used
+  --> from_sized.rt:36:45
+   |
+36 | const BAD_CONSTANT: Box<dyn Shape + Drop> = Side(2);
+   |                                             ^^^^^^^
 
 error: only a `const fn` can be called here, and no thread local can be used
   --> from_sized.rt:39:5

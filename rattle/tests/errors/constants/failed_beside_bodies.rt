@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An error in a constant's body leaves the other bodies to be checked, and their errors come with
+//! its own, in source order (#1093).
+
+fn f() {
+    let _x: u8 = 1u32;
+}
+
+const FIRST: u32 = {
+    let _y: u8 = 1u32;
+    0
+};
+
+fn after() -> bool {
+    1
+}

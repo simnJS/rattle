@@ -1,0 +1,19 @@
+error: expected `u8`, found `u32`
+ --> failed_beside_bodies.rt:8:18
+  |
+8 |     let _x: u8 = 1u32;
+  |                  ^^^^
+
+error: expected `u8`, found `u32`
+  --> failed_beside_bodies.rt:12:18
+   |
+12 |     let _y: u8 = 1u32;
+   |                  ^^^^
+
+error: expected `bool`, found `i32`
+  --> failed_beside_bodies.rt:17:5
+   |
+17 |     1
+   |     ^
+
+found 3 errors

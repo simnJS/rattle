@@ -10,6 +10,12 @@ error: computing this constant faulted: PointerAsNumber
 12 | const BYTE: u8 = unsafe { *(&PAIR[0] as *const &u64 as *const u8) };
    | ^
 
+error: computing this constant faulted: PointerAsNumber
+  --> addresses.rs:22:1
+   |
+22 | const TAG: Tag = unsafe { *(&PAIR[0] as *const &u64 as *const Tag) };
+   | ^
+
 error: only a `const fn` can be called here, and no thread local can be used
   --> addresses.rs:29:21
    |
@@ -45,11 +51,5 @@ error: only a `const fn` can be called here, and no thread local can be used
    |
 36 | const IS_NONE: bool = NonNull::new(START).is_none();
    |                       ^^^^^^^^^^^^^^^^^^^
-
-error: computing this constant faulted: PointerAsNumber
-  --> addresses.rs:22:1
-   |
-22 | const TAG: Tag = unsafe { *(&PAIR[0] as *const &u64 as *const Tag) };
-   | ^
 
 found 9 errors

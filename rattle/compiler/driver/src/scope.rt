@@ -20,7 +20,7 @@ use crate::error::{Diagnostic, Error, Failure, Rule};
 use crate::imports::Imported;
 use crate::known::known;
 use crate::macros;
-use crate::outputs::errors_of;
+use crate::outputs::{errors_of, fail_on};
 use crate::passes::locations::AllLines;
 use crate::query::{Key, Value};
 use crate::session::Session;
@@ -118,8 +118,21 @@ impl Scope {
 }
 
 impl Session {
-    /// Checks the syntax and the names of everything but the bodies.
+    /// Checks the syntax and the names of everything but the bodies. If a constant can't be computed,
+    /// it checks the bodies too, and gives their errors with the constant's, as rustc does.
     pub fn resolve(&mut self, pool: &Pool) -> Result<(), Vec<Diagnostic>> {
+        self.resolve_scope(pool)?;
+        if self.passes.scope.computing.failed.is_empty() {
+            return Ok(());
+        }
+        let found = self.body_errors(pool);
+        // An edit in place would keep the failed constants' errors, so the next call starts over.
+        self.edited = None;
+        Err(with_failed_constants(self, found))
+    }
+
+    /// The same, but if just some constants failed, it gives `Ok` and keeps their errors in the scope.
+    fn resolve_scope(&mut self, pool: &Pool) -> Result<(), Vec<Diagnostic>> {
         if !self.is_edited() {
             return Ok(());
         }
@@ -203,6 +216,50 @@ impl Session {
             }
         }
         alone
+    }
+}
+
+/// The failed constants' errors and the bodies' together, each file's in source order. A body's error
+/// is left out if the constants' round gave one at the same place, since a constant's body is among
+/// them, or if it only says that a value is missing, which may be one of theirs. So, as in rustc, a
+/// use of a failed constant adds no error.
+fn with_failed_constants(session: &Session, bodies: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let computing = &session.passes.scope.computing;
+    let mut all = computing.failed.clone();
+    for error in bodies {
+        if !is_at_any(&computing.failed, &error) && !is_for_lack_of_value(&error) {
+            all.push(error);
+        }
+    }
+    all.sort_by_key(|it| (file_rank(session, it.module()), it.span().start()));
+    match fail_on(all) {
+        Err(errors) => errors,
+        Ok(()) => computing.failed.clone(),
+    }
+}
+
+fn is_for_lack_of_value(error: &Diagnostic) -> bool {
+    matches!(
+        error.error(),
+        Error::Resolve(
+            resolve::Error::Uncomputed | resolve::Error::Unavailable | resolve::Error::Awaits(_)
+        ) | Error::Lower(lower::Error::Uncomputed)
+    )
+}
+
+fn is_at_any(others: &[Diagnostic], error: &Diagnostic) -> bool {
+    others.iter().any(|it| {
+        it.module() == error.module()
+            && it.span().start() == error.span().start()
+            && it.span().len() == error.span().len()
+    })
+}
+
+/// Where the file comes among the crate's. One that a macro wrote comes after them.
+fn file_rank(session: &Session, module: ItemId) -> usize {
+    match session.modules.iter().position(|it| it.id() == module) {
+        Some(rank) => rank,
+        None => session.modules.len(),
     }
 }
 
