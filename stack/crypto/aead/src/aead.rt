@@ -1,0 +1,179 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+// AEAD_CHACHA20_POLY1305 of aead.rs, with the contracts that Rattle proves: `bazel build //:aead`
+// in stack/crypto checks them against specs/Lib.antt here, which is RFC 8439, sections 2.6 and
+// 2.8, over the ChaCha20 and the Poly1305 that the crates `chacha20` and `poly1305` are proved
+// to compute; the compare of the tags is `ct::eq` of the crate `ct`. Below this header, the
+// file is the text that aead.rs has between its marks `BEGIN aead/src/aead.rt` and
+// `END aead/src/aead.rt`, once the clauses are taken out; aead.rs's test
+// `proved::text_is_that_of_aead_rt` checks that. Change both together.
+//
+// The code is in Rust's dialect, where an arithmetic overflow stops the program, so each
+// contract says what holds if the function returns.
+
+use poly1305::Poly1305;
+pub use chacha20::{KEY_LEN, NONCE_LEN};
+
+/// Bytes in the tag that `seal` appends.
+pub const TAG_LEN: usize = poly1305::TAG_LEN;
+/// The longest message in bytes: 2^38 - 64 (RFC 8439 section 2.8).
+pub const MAX_PLAINTEXT: u64 = 64 * ((1 << 32) - 1);
+
+/// Why a message was not sealed or opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The message is longer than the RFC allows ([`MAX_PLAINTEXT`]).
+    TooLong,
+    /// The sealed message is shorter than a tag.
+    TooShort,
+    /// The tag does not match: the key, nonce, additional data or message differ.
+    Forged,
+}
+
+/// RFC 8439 section 2.8's limit on the message: `text` bytes. The limit on the
+/// additional data is 2^64 - 1 bytes, which no slice can exceed, so it needs no check.
+fn check_length(text: u64) -> Result<(), Error>
+    ensures fits { text ≤ specs.P_MAX → result ≡ Ok tt }
+    ensures too_long { specs.P_MAX < text → result ≡ Err types.TooLong }
+{
+    if text > MAX_PLAINTEXT {
+        return Err(Error::TooLong);
+    }
+    Ok(())
+}
+
+/// The one-time Poly1305 key for this key and nonce: the first 32 bytes of
+/// ChaCha20 block 0 (RFC 8439 section 2.6).
+pub fn poly1305_key(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN]) -> [u8; poly1305::KEY_LEN]
+    ensures { result ≡ specs.poly1305_key_gen key.now nonce.now }
+{
+    let block = chacha20::block(key, 0, nonce);
+    let mut one_time = [0u8; poly1305::KEY_LEN];
+    one_time.copy_from_slice(&block[..poly1305::KEY_LEN]);
+    one_time
+}
+
+/// The tag over the additional data and the ciphertext (RFC 8439 section 2.8):
+/// `aad`, zeros to 16 bytes, `ciphertext`, zeros to 16 bytes, then the two
+/// lengths as 64-bit little-endian numbers, additional data first.
+fn tag(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> [u8; TAG_LEN]
+    ensures { result ≡ specs.tag key.now nonce.now aad.now ciphertext.now }
+{
+    let mut mac = Poly1305::new(&poly1305_key(key, nonce));
+    mac.update(aad);
+    mac.pad_to_block();
+    mac.update(ciphertext);
+    mac.pad_to_block();
+    mac.update(&(aad.len() as u64).to_le_bytes());
+    mac.update(&(ciphertext.len() as u64).to_le_bytes());
+    mac.finish()
+}
+
+/// Encrypts the message in `buf` and appends the tag: `buf` becomes
+/// `ciphertext || tag`, 16 bytes longer. On an error `buf` is not changed.
+pub fn seal_in_place(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    buf: &mut Vec<u8>,
+) -> Result<(), Error>
+    ensures sealed {
+        length buf.old ≤ specs.P_MAX
+        → (result ≡ Ok tt) × (buf.new ≡ specs.seal key.now nonce.now aad.now buf.old)
+    }
+    ensures too_long { specs.P_MAX < length buf.old → (result ≡ Err types.TooLong) × (buf.new ≡ buf.old) }
+{
+    check_length(buf.len() as u64)?;
+    // Data blocks start at 1: block 0 made the one-time key. The length check
+    // keeps the last block number within u32, so this cannot fail.
+    chacha20::apply(key, 1, nonce, buf).map_err(|_| Error::TooLong)?;
+    let t = tag(key, nonce, aad, buf);
+    buf.extend_from_slice(&t);
+    Ok(())
+}
+
+/// Encrypts `plaintext` and returns `ciphertext || tag`.
+pub fn seal(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, Error>
+    ensures sealed {
+        length plaintext.now ≤ specs.P_MAX → result ≡ Ok (specs.seal key.now nonce.now aad.now plaintext.now)
+    }
+    ensures too_long { specs.P_MAX < length plaintext.now → result ≡ Err types.TooLong }
+{
+    let mut buf = Vec::with_capacity(plaintext.len() + TAG_LEN);
+    buf.extend_from_slice(plaintext);
+    seal_in_place(key, nonce, aad, &mut buf)?;
+    Ok(buf)
+}
+
+/// Checks the tag of the `ciphertext || tag` in `buf`; only if it is right,
+/// decrypts, removes the tag and leaves the plaintext in `buf`. On any error
+/// `buf` is exactly as it was: the ciphertext is never decrypted.
+pub fn open_in_place(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    buf: &mut Vec<u8>,
+) -> Result<(), Error>
+    ensures too_short { length buf.old < 16 → (result ≡ Err types.TooShort) × (buf.new ≡ buf.old) }
+    ensures too_long {
+        specs.P_MAX + 16 < length buf.old → (result ≡ Err types.TooLong) × (buf.new ≡ buf.old)
+    }
+    ensures forged {
+        16 ≤ length buf.old → length buf.old ≤ specs.P_MAX + 16
+        → specs.unseal key.now nonce.now aad.now buf.old ≡ None
+        → (result ≡ Err types.Forged) × (buf.new ≡ buf.old)
+    }
+    ensures opened {
+        (plaintext : List ℕ) → 16 ≤ length buf.old → length buf.old ≤ specs.P_MAX + 16
+        → specs.unseal key.now nonce.now aad.now buf.old ≡ Some plaintext
+        → (result ≡ Ok tt) × (buf.new ≡ plaintext)
+    }
+{
+    let Some(text_len) = buf.len().checked_sub(TAG_LEN) else {
+        return Err(Error::TooShort);
+    };
+    check_length(text_len as u64)?;
+    let (ciphertext, given) = buf.split_at(text_len);
+    let expected = tag(key, nonce, aad, ciphertext);
+    if !ct::eq(&expected, given) {
+        return Err(Error::Forged);
+    }
+    buf.truncate(text_len);
+    chacha20::apply(key, 1, nonce, buf).map_err(|_| Error::TooLong)
+}
+
+/// Checks the tag of `sealed` (`ciphertext || tag`) and returns the plaintext.
+pub fn open(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, Error>
+    ensures too_short { length sealed.now < 16 → result ≡ Err types.TooShort }
+    ensures too_long { specs.P_MAX + 16 < length sealed.now → result ≡ Err types.TooLong }
+    ensures forged {
+        16 ≤ length sealed.now → length sealed.now ≤ specs.P_MAX + 16
+        → specs.unseal key.now nonce.now aad.now sealed.now ≡ None
+        → result ≡ Err types.Forged
+    }
+    ensures opened {
+        (plaintext : List ℕ) → 16 ≤ length sealed.now → length sealed.now ≤ specs.P_MAX + 16
+        → specs.unseal key.now nonce.now aad.now sealed.now ≡ Some plaintext
+        → result ≡ Ok plaintext
+    }
+{
+    let mut buf = sealed.to_vec();
+    open_in_place(key, nonce, aad, &mut buf)?;
+    Ok(buf)
+}

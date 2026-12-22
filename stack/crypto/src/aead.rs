@@ -20,14 +20,25 @@
 //!   A message shorter than a tag is [`Error::TooShort`] (its length is public).
 //!   After any error, the buffer of `open_in_place` holds what it held before.
 //!
-//! Plain Rust, tested against the vectors of RFC 8439 and not proved. The keys
-//! and the one-time key are not wiped from memory afterwards.
+//! Status: plain Rust, tested on the vectors of RFC 8439 (2.6.2, A.4, 2.8.2 and
+//! A.5). It is proved: the text between the marks `BEGIN aead/src/aead.rt` and
+//! `END aead/src/aead.rt` is that of `aead/src/aead.rt` without its contracts,
+//! which Rattle proves equal to RFC 8439, sections 2.6 and 2.8
+//! (`aead/specs/Lib.antt`), over the proved ChaCha20 and Poly1305 and the
+//! proved `ct::eq`: the one-time key, the tag, and `seal` and `open` with each
+//! of their errors; the README says what the proof covers. `Error`'s `Display`
+//! and `Error` are tested and not proved. It has had no outside review, and
+//! nothing checks by machine that its running time is independent of the key
+//! and the data. The keys and the one-time key are not wiped from memory
+//! afterwards.
 
 use crate::chacha20;
 use crate::ct;
 use crate::poly1305::{self, Poly1305};
 
 pub use crate::chacha20::{KEY_LEN, NONCE_LEN};
+
+// BEGIN aead/src/aead.rt, without its clauses. The test `proved::text_is_that_of_aead_rt` checks it.
 /// Bytes in the tag that `seal` appends.
 pub const TAG_LEN: usize = poly1305::TAG_LEN;
 /// The longest message in bytes: 2^38 - 64 (RFC 8439 section 2.8).
@@ -43,18 +54,6 @@ pub enum Error {
     /// The tag does not match: the key, nonce, additional data or message differ.
     Forged,
 }
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Error::TooLong => "the message is longer than ChaCha20-Poly1305 allows",
-            Error::TooShort => "the sealed message is shorter than its tag",
-            Error::Forged => "the tag does not match: the message was changed or the key is wrong",
-        })
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// RFC 8439 section 2.8's limit on the message: `text` bytes. The limit on the
 /// additional data is 2^64 - 1 bytes, which no slice can exceed, so it needs no check.
@@ -156,6 +155,19 @@ pub fn open(
     open_in_place(key, nonce, aad, &mut buf)?;
     Ok(buf)
 }
+// END aead/src/aead.rt
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::TooLong => "the message is longer than ChaCha20-Poly1305 allows",
+            Error::TooShort => "the sealed message is shorter than its tag",
+            Error::Forged => "the tag does not match: the message was changed or the key is wrong",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests {
@@ -346,5 +358,63 @@ mod tests {
             }
         }
         println!("outside cases: {valid} valid, {invalid} invalid");
+    }
+}
+
+/// The test that ties the rustc text of the AEAD to the proved one. It is not in `mod tests`, which
+/// `stack/controls.py` reads for the failures that a planted bug causes.
+#[cfg(test)]
+mod proved {
+    /// `aead/src/aead.rt` without what rustc can't read or reads elsewhere: its header (inner
+    /// attributes, comments but not doc comments, `use` and `pub use` lines, which name the crates
+    /// `chacha20` and `poly1305` where this file names modules of this crate, and blank lines), and
+    /// each `requires` or `ensures` clause, to the line where its braces close. A signature whose
+    /// clauses go takes back the `{` that followed them.
+    fn without_clauses(rt: &str) -> Vec<String> {
+        let header = |l: &str| {
+            l.starts_with("#![")
+                || (l.starts_with("//") && !l.starts_with("///"))
+                || l.starts_with("ghost {")
+                || l.starts_with("use ")
+                || l.starts_with("pub use ")
+                || l.trim().is_empty()
+        };
+        let mut out: Vec<String> = Vec::new();
+        let mut depth = 0i64;
+        let mut after_clause = false;
+        for line in rt.lines().skip_while(|l| header(l)) {
+            let text = line.trim_start();
+            let braces = line.matches('{').count() as i64 - line.matches('}').count() as i64;
+            if depth > 0 {
+                depth += braces;
+                after_clause = depth == 0;
+            } else if text.starts_with("requires ") || text.starts_with("ensures ") {
+                depth = braces;
+                after_clause = depth == 0;
+            } else if after_clause && text == "{" {
+                out.last_mut().expect("a signature before its clauses").push_str(" {");
+                after_clause = false;
+            } else {
+                out.push(line.to_string());
+                after_clause = false;
+            }
+        }
+        while out.last().is_some_and(|l| l.is_empty()) {
+            out.pop();
+        }
+        out
+    }
+
+    #[test]
+    fn text_is_that_of_aead_rt() {
+        let here = include_str!("aead.rs");
+        let begin = here.lines().position(|l| l.starts_with("// BEGIN aead/src/aead.rt")).expect("the mark BEGIN");
+        let end = here.lines().position(|l| l == "// END aead/src/aead.rt").expect("the mark END");
+        let between: Vec<String> = here.lines().skip(begin + 1).take(end - begin - 1).map(String::from).collect();
+        let proved = without_clauses(include_str!("../aead/src/aead.rt"));
+        for (i, (a, b)) in between.iter().zip(&proved).enumerate() {
+            assert_eq!(a, b, "line {} after the mark BEGIN differs from aead/src/aead.rt", i + 1);
+        }
+        assert_eq!(between.len(), proved.len(), "aead.rs and aead/src/aead.rt have different lengths");
     }
 }

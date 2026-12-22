@@ -5,11 +5,13 @@ random bytes from the operating system and constant-time compare for Rattle.
 
 ## Read this first
 
-This is plain Rust, **tested**, and only eight of its parts are **proved**: SHA-256, SHA-384, SHA-512, then
-HMAC-SHA-256 on top of SHA-256, HKDF-SHA-256 and PBKDF2-HMAC-SHA-256 on top of that HMAC, the ChaCha20 cipher and Poly1305 (see [SHA-256 is proved](#sha-256-is-proved),
+This is plain Rust, **tested**, and only ten of its parts are **proved**: SHA-256, SHA-384, SHA-512, then
+HMAC-SHA-256 on top of SHA-256, HKDF-SHA-256 and PBKDF2-HMAC-SHA-256 on top of that HMAC, the ChaCha20 cipher and Poly1305,
+the result of the constant-time compare `ct::eq`, and the AEAD ChaCha20-Poly1305 on top of those three (see [SHA-256 is proved](#sha-256-is-proved),
 [SHA-512 and SHA-384 are proved](#sha-512-and-sha-384-are-proved), [HMAC-SHA-256 is proved](#hmac-sha-256-is-proved),
 [HKDF-SHA-256 is proved](#hkdf-sha-256-is-proved), [PBKDF2-HMAC-SHA-256 is proved](#pbkdf2-hmac-sha-256-is-proved),
-[ChaCha20 is proved](#chacha20-is-proved) and [Poly1305 is proved](#poly1305-is-proved)).
+[ChaCha20 is proved](#chacha20-is-proved), [Poly1305 is proved](#poly1305-is-proved), [`ct::eq` is proved](#cteq-is-proved)
+and [The AEAD of ChaCha20-Poly1305 is proved](#the-aead-of-chacha20-poly1305-is-proved)).
 No theorem covers anything else, and no
 AnTT specification of the rest exists yet (the plan is `rfcs/0000-https.md`). It has had
 **no outside review**. **Nothing about timing is checked by a machine**: the
@@ -65,7 +67,8 @@ What the proof does not say:
   means the same thing to rustc and to Rattle is assumed, and neither compiler is verified.
 - **`Clone`** has no contract.
 - **The rest is not proved** by this proof. SHA-384, SHA-512, HMAC-SHA-256, HKDF-SHA-256, PBKDF2-HMAC-SHA-256,
-  ChaCha20 and Poly1305 have proofs of their own below; SHA-1 and every other module are not proved.
+  ChaCha20, Poly1305, `ct::eq` and the AEAD of ChaCha20-Poly1305 have proofs of their own below; SHA-1 and every
+  other module are not proved.
 
 ## SHA-512 and SHA-384 are proved
 
@@ -122,8 +125,8 @@ What the proof does not say, as for SHA-256:
 - **The compilers are trusted.** Rattle proves the text of `sha512/src/sha512.rt`; the code that runs is
   `src/sha2.rs`, built by rustc, and the test above only says the two texts are the same.
 - **`Clone`** has no contract.
-- **The rest is not proved**, but for HMAC-SHA-256, HKDF-SHA-256, PBKDF2-HMAC-SHA-256, ChaCha20 and Poly1305
-  (below): HMAC-SHA-384, HMAC-SHA-512, SHA-1 and every other module.
+- **The rest is not proved**, but for HMAC-SHA-256, HKDF-SHA-256, PBKDF2-HMAC-SHA-256, ChaCha20, Poly1305,
+  `ct::eq` and the AEAD of ChaCha20-Poly1305 (below): HMAC-SHA-384, HMAC-SHA-512, SHA-1 and every other module.
 
 ## HMAC-SHA-256 is proved
 
@@ -165,7 +168,8 @@ goal and the facts it was given.
 What the proof does not say, beyond what the SHA-256 proof leaves out (it is partial, says nothing about
 time, and trusts both compilers):
 
-- **`verify`** is not in the proved text: it compares the tag with `ct::eq`, which has no contract.
+- **`verify`** is not in the proved text and has no contract. The `ct::eq` it compares the tag with is
+  proved on its own (see [`ct::eq` is proved](#cteq-is-proved)), but no theorem joins the two.
 - **`Clone`** has no contract.
 - **The key is not wiped**, as before; nothing about memory after a drop is stated.
 - **Not proved**: HMAC-SHA-384, HMAC-SHA-512 and HMAC-SHA-1. HKDF (RFC 5869) and PBKDF2 (RFC 8018) with
@@ -310,8 +314,8 @@ time, and trusts both compilers):
   follows its last value. The contract of `apply` states the code's rule: the last block, number
   `u32::MAX`, may be used, and data that would need one more is refused before a byte changes.
 - **`CounterOverflow`'s `Display` and `Error`** are after the END mark: tested, not proved.
-- **Poly1305 and the AEAD** are not part of this proof. Poly1305 (`src/poly1305.rs`) has its own, below; the
-  AEAD construction (`src/aead.rs`) is not proved.
+- **Poly1305 and the AEAD** are not part of this proof. Poly1305 (`src/poly1305.rs`) and the AEAD
+  construction (`src/aead.rs`) have their own, below; the AEAD's uses only this one's contracts.
 - **The key is not wiped**, nor the state or the key stream.
 
 ## Poly1305 is proved
@@ -368,9 +372,102 @@ time, and trusts both compilers):
   That those bounds keep every sum and product below 2^64, so that nothing stops, is argued in the module doc
   and tested, not proved. In a build with overflow checks, as the tests are, a stop never gives a wrong tag; a
   plain `rustc -O` build has no such checks and would wrap.
-- **Only Poly1305.** ChaCha20 is not part of this proof (it has its own, above), and the AEAD construction of
-  section 2.8 is not proved. `pad_to_block` is proved to add `pad16`, not that the AEAD calls it where 2.8 says.
+- **Only Poly1305.** ChaCha20 is not part of this proof (it has its own, above), nor the AEAD construction of
+  section 2.8, which has its own below. `pad_to_block` is proved here to add `pad16`; that the AEAD calls it
+  where 2.8 says is proved there.
 - **One key, one message** is the caller's rule; nothing here can check it. The one-time key is not wiped.
+
+## `ct::eq` is proved
+
+Rattle proves what `ct::eq` answers: true exactly when its two byte slices are equal (#1037, point 3). It is a
+crate of its own, `ct/`, with no other dependency than `std`:
+
+- `ct/src/ct.rt`: `eq` of `src/ct.rs`, with its contract. `src/ct.rs` has the same text without the contract
+  between its marks `BEGIN ct/src/ct.rt` and `END ct/src/ct.rt`, and its test
+  `ct::proved::text_is_that_of_ct_rt` fails if the two differ by anything but the contract and the header.
+  Change both together.
+- `ct/proofs/`: the invariant of its loop and the proof. It needs no specification of its own: the
+  contract is the equality of two lists of bytes.
+
+| Function | What Rattle proves |
+|---|---|
+| `eq(a, b)` | `result ≡ true` if and only if `a ≡ b`: the same length and the same byte at each index |
+
+Check the proof with:
+
+    cd stack/crypto && bazel build //:ct
+
+`//:ct` stands for `//ct`. `bazel run //ct:ct.dev` lists each goal and the facts it was given.
+
+What the proof does not say, beyond what the SHA-256 proof leaves out (it is partial and trusts both
+compilers):
+
+- **Nothing about time**, which is what the function is for. The contract is about its result only. That
+  the loop reads every byte whatever they are, and that `|=` and `^` do not branch, is in the code and
+  its doc, not in a theorem, and nothing checks the compiled code.
+- **Two lengths that differ** give `false` at once. The length is not a secret here, as the code says.
+
+## The AEAD of ChaCha20-Poly1305 is proved
+
+Rattle proves that `seal`, `open` and their in-place forms compute AEAD_CHACHA20_POLY1305 of RFC 8439,
+sections 2.6 and 2.8 (#1037, point 3), on top of the proved ChaCha20, Poly1305 and `ct::eq` above. It is a
+crate of its own, `aead/`, which depends on the crates `chacha20`, `poly1305` and `ct` and uses only what
+their contracts say:
+
+- `aead/specs/Lib.antt`: sections 2.6 and 2.8 in AnTT, over `block` and `encrypt` of `chacha20/specs/` and
+  `poly1305_mac` and `pad16` of `poly1305/specs/`, with the names of the pseudo-code of 2.6.1 and 2.8.1.
+  `poly1305_key_gen` is the first 32 bytes of the block with counter 0; `mac_data` is the additional data,
+  `pad16` of it, the ciphertext, `pad16` of it, then the two lengths on 8 bytes, little-endian; the
+  ciphertext is `encrypt` from counter 1; `seal` is the ciphertext followed by its tag; and `unseal` gives
+  the plaintext only if the last 16 bytes are the tag of the rest. `P_MAX`, 2^38 − 64 bytes, is the RFC's
+  limit on the plaintext. The vectors of 2.6.2 and A.4 (#1 to #3, the one-time key), 2.8.2 (sealed) and A.5
+  (opened) are computed from it and must give the published bytes, or the specification does not check; so
+  must A.5 with one byte of its tag changed, which must not open. All seven take a few seconds:
+  `bazel run //aead:aead.dev`, which evaluates them, ran in about 4 seconds once the crates under it were
+  built. Their bytes are those of `src/rfc8439_vectors.rs`; they were also recomputed with a separate Python
+  implementation written from the RFC's text (not in this repository), which gave the same. `unseal-seal`
+  proves that opening what was sealed, under the same key, nonce and additional data, gives the plaintext
+  back.
+- `aead/specs/Stream.antt`: facts about `encrypt` of `chacha20/specs/`, proved from its definition: its
+  length, each byte as the xor with the key stream, and `encrypt` twice giving the data back.
+- `aead/src/aead.rt`: the code of `src/aead.rs` (`check_length`, `poly1305_key`, `tag`, `seal_in_place`,
+  `seal`, `open_in_place` and `open`), with contracts. `src/aead.rs` has the same text without the
+  contracts between its marks `BEGIN aead/src/aead.rt` and `END aead/src/aead.rt`, and its test
+  `aead::proved::text_is_that_of_aead_rt` fails if the two differ by anything but the contracts and the
+  header. Change both together.
+- `aead/proofs/`: the proofs of the contracts.
+
+| Function | What Rattle proves |
+|---|---|
+| `check_length(text)` (private) | `Ok` up to `P_MAX`, `TooLong` past it |
+| `poly1305_key(key, nonce)` | `result ≡ specs.poly1305_key_gen key nonce`, poly1305_key_gen of 2.6 |
+| `tag(key, nonce, aad, ciphertext)` (private) | `result ≡ specs.tag key nonce aad ciphertext`: Poly1305 of `mac_data` under the key of 2.6. The code gives the pieces to the streaming `Poly1305` one by one, and the proof joins them |
+| `seal_in_place(key, nonce, aad, buf)` | With a `buf` of at most `P_MAX` bytes: `Ok`, and `buf` is `specs.seal key nonce aad` of what it held. Past that, `TooLong`, and `buf` is left as it was |
+| `seal(key, nonce, aad, plaintext)` | With at most `P_MAX` bytes: `Ok` of `specs.seal key nonce aad plaintext`. Past that, `TooLong` |
+| `open_in_place(key, nonce, aad, buf)` | Under 16 bytes, `TooShort`; over `P_MAX + 16`, `TooLong`; if `specs.unseal` refuses it (the tag differs), `Forged`; and in those three cases `buf` is left as it was. Otherwise `Ok`, and `buf` is the plaintext that `specs.unseal` gives |
+| `open(key, nonce, aad, sealed)` | The same by value: `TooShort`, `TooLong`, `Forged`, or `Ok` of the plaintext |
+
+`seal_in_place` turns a `CounterOverflow` of `chacha20::apply` into `TooLong` with a `map_err`; the proof
+shows from `apply`'s contract that after `check_length` that error never comes, so the `map_err` stays as a
+guard that is never taken.
+
+Check the proof with:
+
+    cd stack/crypto && bazel build //:aead
+
+`//:aead` stands for `//aead`, and it checks the `chacha20`, `poly1305` and `ct` crates too.
+`bazel run //aead:aead.dev` lists each goal and the facts it was given.
+
+What the proof does not say, beyond what the SHA-256 proof leaves out (it is partial, says nothing about
+time, and trusts both compilers):
+
+- **Nothing about time.** That `open` takes as long with a wrong tag as with a right one rests on `ct::eq`,
+  whose time is not proved either.
+- **One nonce, one message** under a key is the caller's rule (RFC 8439, section 4); nothing here can check it.
+- **The keys are not wiped**, nor the one-time Poly1305 key or the key stream.
+- **The limit on the additional data**, 2^64 − 1 bytes in the RFC, has no check: the code writes its length
+  as a `u64`, and on a 64-bit target no slice is longer.
+- **`Error`'s `Display` and `Error`** are after the END mark: tested, not proved.
 
 ## What is here
 
@@ -471,8 +568,9 @@ that the code is not constant time and must not hold a secret. `p256` is the mod
 
 Step 3 of [the HTTPS plan](../../rfcs/0000-https.md): the cipher that TLS 1.3
 will use first. Plain Rust, `std` only, no `unsafe`. The ChaCha20 and Poly1305 parts are
-proved (see [ChaCha20 is proved](#chacha20-is-proved) and [Poly1305 is proved](#poly1305-is-proved));
-the AEAD construction that joins them (section 2.8) is tested, not proved.
+proved (see [ChaCha20 is proved](#chacha20-is-proved) and [Poly1305 is proved](#poly1305-is-proved)),
+and so is the AEAD construction that joins them (sections 2.6 and 2.8; see
+[The AEAD of ChaCha20-Poly1305 is proved](#the-aead-of-chacha20-poly1305-is-proved)).
 
 - **Timing.** No branch and no table lookup depends on a key, a plaintext or a
   tag: the cipher is add, rotate and xor, and Poly1305 is multiplications and
@@ -849,7 +947,7 @@ Without the variable that test prints "skipped" and the reason, and passes.
 A specification in AnTT and a proof that this code equals it come later, as the
 plan says (`rfcs/0000-https.md`, steps 1 and 10). Until then the word for this
 crate is "tested", except for SHA-256, SHA-384, SHA-512, HMAC-SHA-256, HKDF-SHA-256, PBKDF2-HMAC-SHA-256,
-ChaCha20 and Poly1305, which are proved (see above).
+ChaCha20, Poly1305, the result of `ct::eq` and the AEAD of ChaCha20-Poly1305, which are proved (see above).
 
 ## Random bytes
 

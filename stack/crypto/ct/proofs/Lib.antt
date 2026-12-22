@@ -1,0 +1,46 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goal of `eq` that the default tactic leaves: one more pair of bytes. The `or` of the differences stays 0 if
+-- and only if it was 0 and the two bytes are the same, and the two lists left are the same if and only if their
+-- first bytes and the rest are.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, bit_xor, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.ct.crate.needs as needs
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff, bit_xor_self, zero-bit_or
+from native.List use length
+from std.List use List, head-eq_of_cons-eq, tail-eq_of_cons-eq, ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub eq-loop-x-preserved {𝓁} : needs.eq-loop-x-preserved-goal {𝓁}
+eq-loop-x-preserved known =
+    let step = rw known.in-Some.is at known.next.ensures.value in
+    let x = known.in-Some.field-0.0.now in
+    let y = known.in-Some.field-0.1.now in
+    let L = known.loop-x.x-iterator.left in
+    let R = known.loop-x.x-iterator.right in
+    let L' = known.borrow-next.new.left in
+    let R' = known.borrow-next.new.right in
+    let d = known.loop-x.diff in
+    let inv = known.loop-x.invariant in
+    let left : L ≡ x ∷ L' = step.0.lower in
+    let right : R ≡ y ∷ R' = step.1.lower in
+    let now : known.diff.result ≡ bit_or d (bit_xor x y) = known.diff.is in
+    ((λ both.
+        let parts = (bit_or-eq-zero_iff d (bit_xor x y)).0 (sym now ∙ both.0) in
+        let same : x ≡ y = (bit_xor-eq-zero_iff x y).0 parts.1 in
+        inv.0.0 (parts.0, left ∙ ap (λ z. z ∷ L') same ∙ ap (λ l. y ∷ l) both.1 ∙ sym right),
+      λ equal.
+        let before = inv.0.1 equal in
+        let joined : x ∷ L' ≡ y ∷ R' = sym left ∙ before.1 ∙ right in
+        let same : x ≡ y = head-eq_of_cons-eq joined in
+        (now ∙ ap (λ z. bit_or z (bit_xor x y)) before.0 ∙ zero-bit_or (bit_xor x y)
+          ∙ (bit_xor-eq-zero_iff x y).1 same,
+          tail-eq_of_cons-eq joined)),
+      omega (ap length left, ap length right, inv.1))

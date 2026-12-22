@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The constant-time compare `eq` of src/ct.rs, with its contract: `bazel build //:ct` in stack/crypto checks it. A
+# crate's proofs are its package's proofs/, so it has this folder of its own.
+rattle_library(
+    name = "ct",
+    srcs = ["src/ct.rt"],
+    root = "src/ct.rt",
+    deps = ["@rattle//library/std"],
+)

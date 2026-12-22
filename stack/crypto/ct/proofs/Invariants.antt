@@ -1,0 +1,21 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.ct.crate.given use eq-given
+from native.List use length
+from std.Logic use ◌↔◌
+from std.Path use ◌≡◌
+
+-- The bytes still to compare are the same, and no byte so far differed, exactly when the two slices are the same;
+-- and as many bytes are left in each.
+abbrev pub eq {𝓁} : eq-given {𝓁, _}
+eq = record {
+  loop-x = λ now.
+      let L = now.x-iterator.left in
+      let R = now.x-iterator.right in
+      (((now.diff ≡ 0) × (L ≡ R)) ↔ (now.a.now ≡ now.b.now)) × (length L ≡ length R);
+}

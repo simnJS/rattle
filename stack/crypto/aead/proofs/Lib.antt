@@ -1,0 +1,144 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers to the goals of src/aead.rt that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Ok
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chacha20.specs use encrypt
+from Rattle.aead.specs use mac_data, num_to_8_le_bytes, seal, tag, unseal
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from Rattle.poly1305.specs use pad16, poly1305_mac
+use Rattle.aead.crate.needs as needs
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use length, length-append, length-replicate, replicate
+from std.Bool use cond
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- pad16 (RFC 8439, section 2.8)
+
+-- After a list and its padding, the length is a multiple of 16.
+padded : (x : List ℕ) → length (x ++ pad16 x) % 16 ≡ 0
+padded x =
+    let r : ℕ = length x % 16 in
+    let cases : (r ≡ 0) ⊎ (0 < r) = omega in
+    elim cases [
+      | inl none ↦
+          let empty : pad16 x ≡ [] = ap (λ b. cond b [] (replicate (16 - r) 0)) ((eqb-eq-true_iff r 0).1 none) in
+          ap (λ p. length (x ++ p) % 16) empty ∙ omega (length-append x [], none)
+      | inr some ↦
+          let zeros : pad16 x ≡ replicate (16 - r) 0 =
+            ap (λ b. cond b [] (replicate (16 - r) 0)) ((eqb-eq-false_iff r 0).1 (λ e. absurd (omega (e, some)))) in
+          ap (λ p. length (x ++ p) % 16) zeros
+          ∙ omega (length-append x (replicate (16 - r) 0), length-replicate {A = ℕ} (16 - r) 0, some)
+    ]
+
+-- After a multiple of 16 bytes, the padding is that of what follows alone.
+pad16-after : (x y : List ℕ) → length x % 16 ≡ 0 → pad16 (x ++ y) ≡ pad16 y
+pad16-after x y whole =
+    ap (λ k. cond (eqb k 0) [] (replicate (16 - k) 0)) (omega (length-append x y, whole))
+
+-- ---- `tag`
+
+-- The one-time key of 2.6, then the additional data and its padding, the ciphertext and its padding, and the two
+-- lengths: Poly1305 has read mac_data of 2.8, and its tag is the spec's.
+pub tag-returns {𝓁} : needs.tag-returns-goal {𝓁}
+tag-returns known =
+    let K = known.poly1305_key.result in
+    let A = known.args.aad.now in
+    let C = known.args.ciphertext.now in
+    let L1 = known.to_le_bytes.result in
+    let L2 = known.to_le_bytes-2.result in
+    let m1 : List ℕ = [] ++ A in
+    let m2 : List ℕ = m1 ++ pad16 m1 in
+    let m3 : List ℕ = m2 ++ C in
+    let m4 : List ℕ = m3 ++ pad16 m3 in
+    let m5 : List ℕ = m4 ++ L1 in
+    let m6 : List ℕ = m5 ++ L2 in
+    let h1 = known.update.ensures.value K [] known.new-mac.ensures.value in
+    let h2 = known.pad_to_block.ensures.value K m1 h1 in
+    let h3 = known.update-2.ensures.value K m2 h2 in
+    let h4 = known.pad_to_block-2.ensures.value K m3 h3 in
+    let h5 = known.update-3.ensures.value K m4 h4 in
+    let h6 = known.update-4.ensures.value K m5 h5 in
+    let le1 : L1 ≡ num_to_8_le_bytes (length A) =
+      known.to_le_bytes.ensures.value ∙ ap num_to_8_le_bytes known.len.ensures.value in
+    let le2 : L2 ≡ num_to_8_le_bytes (length C) =
+      known.to_le_bytes-2.ensures.value ∙ ap num_to_8_le_bytes known.len-2.ensures.value in
+    let second : pad16 m3 ≡ pad16 C = pad16-after (A ++ pad16 A) C (padded A) in
+    let read : m6 ≡ mac_data A C =
+      ap (λ p. (((m2 ++ C) ++ p) ++ L1) ++ L2) second
+      ∙ ap (λ l. (((m2 ++ C) ++ pad16 C) ++ l) ++ L2) le1
+      ∙ ap (λ l. (((m2 ++ C) ++ pad16 C) ++ num_to_8_le_bytes (length A)) ++ l) le2 in
+    known.finish.ensures.value K m6 h6
+    ∙ ap (λ m. poly1305_mac m K) read
+    ∙ ap (λ k. poly1305_mac (mac_data A C) k) known.poly1305_key.ensures.value
+
+-- ---- `seal_in_place` and `seal`
+
+-- Within the limit, `apply` is Ok: the data uses the blocks 1 to at most 2^32 - 1. The buffer then holds the
+-- ciphertext and, after it, the tag of the additional data and the ciphertext.
+pub seal_in_place-returns-clause-sealed {𝓁} : needs.seal_in_place-returns-clause-sealed-goal {𝓁}
+seal_in_place-returns-clause-sealed known within =
+    let key = known.args.key.now in
+    let nonce = known.args.nonce.now in
+    let aad = known.args.aad.now in
+    let B = known.args.buf.old in
+    let D = known.deref_mut.result in
+    let M = known.borrow-deref_mut.new in
+    let lent : D.old ≡ B = known.deref_mut.ensures.before in
+    let back : D.new ≡ M = known.deref_mut.ensures.after in
+    let ok = known.apply.ensures.ok (omega (ap length lent, within)) in
+    let encrypted : M ≡ encrypt key 1 nonce B = sym back ∙ ok.1 ∙ ap (encrypt key 1 nonce) lent in
+    let read : known.deref.result.now ≡ M = known.deref.ensures.value in
+    let appended : known.args.buf.new ≡ M ++ known.tag-t.result = equal_appends known.extend_from_slice.ensures.value in
+    (refl,
+      appended
+      ∙ ap (λ t. M ++ t) (known.tag-t.ensures.value ∙ ap (tag key nonce aad) read)
+      ∙ ap (λ c. c ++ tag key nonce aad c) encrypted)
+
+-- The buffer starts empty and takes the plaintext, then `seal_in_place` seals it.
+pub seal-returns-clause-sealed {𝓁} : needs.seal-returns-clause-sealed-goal {𝓁}
+seal-returns-clause-sealed known within =
+    let P = known.args.plaintext.now in
+    let filled : known.borrow-extend_from_slice.new ≡ P =
+      equal_appends known.extend_from_slice.ensures.value
+      ∙ ap (λ l. l ++ P) known.with_capacity-buf.ensures.value in
+    let done = known.seal_in_place.ensures.sealed (omega (ap length filled, within)) in
+    ap (λ v. Ok v) (done.1 ∙ ap (seal known.args.key.now known.args.nonce.now known.args.aad.now) filled)
+
+-- ---- `open`
+
+-- The buffer is a copy of `sealed`; then what `open_in_place` does to it is what `open` returns.
+pub open-returns-clause-forged {𝓁} : needs.open-returns-clause-forged-goal {𝓁}
+open-returns-clause-forged known long short none =
+    let S = known.args.sealed.now in
+    let copy : known.to_vec-buf.result ≡ S = equal_clones S known.to_vec-buf.result known.to_vec-buf.ensures.value in
+    let refused = known.open_in_place.ensures.forged (omega (ap length copy, long)) (omega (ap length copy, short))
+      (ap (unseal known.args.key.now known.args.nonce.now known.args.aad.now) copy ∙ none) in
+    cc (known.in_ok-open_in_place.is, refused.0)
+
+pub open-returns-clause-opened {𝓁} : needs.open-returns-clause-opened-goal {𝓁}
+open-returns-clause-opened known plaintext long short some =
+    let S = known.args.sealed.now in
+    let copy : known.to_vec-buf.result ≡ S = equal_clones S known.to_vec-buf.result known.to_vec-buf.ensures.value in
+    let opened = known.open_in_place.ensures.opened plaintext (omega (ap length copy, long))
+      (omega (ap length copy, short)) (ap (unseal known.args.key.now known.args.nonce.now known.args.aad.now) copy ∙ some) in
+    ap (λ v. Ok v) opened.1
+
+pub open-returns-in_err-open_in_place-clause-opened {𝓁} : needs.open-returns-in_err-open_in_place-clause-opened-goal {𝓁}
+open-returns-in_err-open_in_place-clause-opened known plaintext long short some =
+    let S = known.args.sealed.now in
+    let copy : known.to_vec-buf.result ≡ S = equal_clones S known.to_vec-buf.result known.to_vec-buf.ensures.value in
+    let opened = known.open_in_place.ensures.opened plaintext (omega (ap length copy, long))
+      (omega (ap length copy, short)) (ap (unseal known.args.key.now known.args.nonce.now known.args.aad.now) copy ∙ some) in
+    cc (known.in_err-open_in_place.is, opened.0)

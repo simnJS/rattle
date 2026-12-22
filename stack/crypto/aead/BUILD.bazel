@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# AEAD_CHACHA20_POLY1305 (RFC 8439, sections 2.6 and 2.8) with contracts, over the proved ChaCha20 of //chacha20, the
+# proved Poly1305 of //poly1305 and the compare of //ct. `bazel build //:aead` in stack/crypto checks it. A crate's
+# proofs are its package's proofs/, so it has this folder of its own.
+rattle_library(
+    name = "aead",
+    srcs = ["src/aead.rt"],
+    root = "src/aead.rt",
+    deps = [
+        "//chacha20",
+        "//ct",
+        "//poly1305",
+        "@rattle//library/std",
+    ],
+)

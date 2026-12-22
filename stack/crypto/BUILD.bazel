@@ -42,3 +42,16 @@ alias(
     name = "poly1305",
     actual = "//poly1305",
 )
+
+# The constant-time compare `eq` of src/ct.rs. Its crate is in ct/, for the same reason.
+alias(
+    name = "ct",
+    actual = "//ct",
+)
+
+# AEAD_CHACHA20_POLY1305 (RFC 8439, sections 2.6 and 2.8), proved over chacha20, poly1305 and ct above. Its crate is
+# in aead/, for the same reason.
+alias(
+    name = "aead",
+    actual = "//aead",
+)

@@ -1,0 +1,142 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Two facts on chacha20_encrypt (RFC 8439, section 2.4: `encrypt` of the crate `chacha20`) that the round trip in
+-- Lib.antt needs: it keeps the length of the data, and running it twice with one key, counter and nonce gives the
+-- data back, since it xors each byte with a byte of key stream that does not depend on the data. Both are proved
+-- from the definitions of `Rattle.chacha20.specs` alone. Nothing here is code.
+
+from Prim.Native.Nat use bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chacha20.specs use
+    QUARTERROUND, add_words, block, encrypt, encrypt_blocks, inner_block, le_bytes, rounds, serialize, state, xor
+from native.Bits use bit_xor_cancel_right
+from native.List use
+    drop, ext_get_or, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length, length-append,
+    length-drop, length-set, length-take, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The block function gives 64 bytes.
+
+length-serialize : (s : List ℕ) → length (serialize s) ≡ 4 * length s
+length-serialize [] = refl
+length-serialize (x ∷ s) = length-append (le_bytes x) (serialize s) ∙ omega (length-serialize s)
+
+length-add_words : (a b : List ℕ) → length a ≡ length b → length (add_words a b) ≡ length a
+length-add_words [] b _ = refl
+length-add_words (x ∷ a) [] same = absurd (omega same)
+length-add_words (x ∷ a) (y ∷ b) same = ap suc (length-add_words a b (omega same))
+
+length-QUARTERROUND : (s : List ℕ) (x y z w : ℕ) → length (QUARTERROUND s x y z w) ≡ length s
+length-QUARTERROUND s x y z w = length-set _ w _ ∙ length-set _ z _ ∙ length-set _ y _ ∙ length-set s x _
+
+length-inner_block : (s : List ℕ) → length (inner_block s) ≡ length s
+length-inner_block s =
+    length-QUARTERROUND _ 3 4 9 14 ∙ length-QUARTERROUND _ 2 7 8 13 ∙ length-QUARTERROUND _ 1 6 11 12
+    ∙ length-QUARTERROUND _ 0 5 10 15 ∙ length-QUARTERROUND _ 3 7 11 15 ∙ length-QUARTERROUND _ 2 6 10 14
+    ∙ length-QUARTERROUND _ 1 5 9 13 ∙ length-QUARTERROUND s 0 4 8 12
+
+length-rounds : (s : List ℕ) (n : ℕ) → length (rounds s n) ≡ length s
+length-rounds s zero = refl
+length-rounds s (suc n) = length-inner_block (rounds s n) ∙ length-rounds s n
+
+pub length-block : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) → length (block key counter nonce) ≡ 64
+length-block key counter nonce =
+    let initial : List ℕ = state key counter nonce in
+    let sixteen : length initial ≡ 16 = refl in
+    let rounded : length (rounds initial 10) ≡ length initial = length-rounds initial 10 in
+    length-serialize (add_words (rounds initial 10) initial)
+    ∙ ap (λ n. 4 * n) (length-add_words (rounds initial 10) initial rounded ∙ rounded ∙ sixteen)
+
+-- ---- Byte by byte.
+
+length-xor : (a b : List ℕ) → length a ≤ length b → length (xor a b) ≡ length a
+length-xor [] b _ = refl
+length-xor (x ∷ a) [] shorter = absurd (omega shorter)
+length-xor (x ∷ a) (y ∷ b) shorter = ap suc (length-xor a b (omega shorter))
+
+get_or-xor : (a b : List ℕ) (i : ℕ)
+    → i < length a → i < length b → get_or (xor a b) i 0 ≡ bit_xor (get_or a i 0) (get_or b i 0)
+get_or-xor [] b i in_a _ = absurd (omega in_a)
+get_or-xor (x ∷ a) [] i _ in_b = absurd (omega in_b)
+get_or-xor (x ∷ a) (y ∷ b) zero _ _ = refl
+get_or-xor (x ∷ a) (y ∷ b) (suc i) in_a in_b = get_or-xor a b i (omega in_a) (omega in_b)
+
+-- The first j blocks of chacha20_encrypt have 64 bytes each, but the last one, which may be shorter.
+length-encrypt_blocks : (key : List ℕ) (counter : ℕ) (nonce p : List ℕ) (j : ℕ)
+    → length (encrypt_blocks key counter nonce p j) ≡ min (64 * j) (length p)
+length-encrypt_blocks key counter nonce p zero = omega
+length-encrypt_blocks key counter nonce p (suc j) =
+    let piece : List ℕ = take 64 (drop (64 * j) p) in
+    let stream : List ℕ = block key (counter + j) nonce in
+    let lp : length piece ≡ min 64 (length p - 64 * j) = length-take 64 _ ∙ ap (min 64) (length-drop (64 * j) p) in
+    let lx : length (xor piece stream) ≡ length piece =
+      length-xor piece stream (omega (lp, length-block key (counter + j) nonce)) in
+    length-append (encrypt_blocks key counter nonce p j) (xor piece stream)
+    ∙ omega (length-encrypt_blocks key counter nonce p j, lx, lp)
+
+-- Byte i of the key stream that starts at block `counter`: byte i % 64 of block counter + i / 64.
+abbrev pub stream_byte : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (i : ℕ) → ℕ
+stream_byte key counter nonce i = get_or (block key (counter + i / 64) nonce) (i % 64) 0
+
+-- Byte i of the first j blocks is byte i of the data xored with byte i of the key stream.
+encrypt_blocks-byte : (key : List ℕ) (counter : ℕ) (nonce p : List ℕ) (j i : ℕ)
+    → i < 64 * j
+    → i < length p
+    → get_or (encrypt_blocks key counter nonce p j) i 0 ≡ bit_xor (get_or p i 0) (stream_byte key counter nonce i)
+encrypt_blocks-byte key counter nonce p zero i below _ = absurd (omega below)
+encrypt_blocks-byte key counter nonce p (suc j) i below inside =
+    let E : List ℕ = encrypt_blocks key counter nonce p j in
+    let piece : List ℕ = take 64 (drop (64 * j) p) in
+    let stream : List ℕ = block key (counter + j) nonce in
+    let lE : length E ≡ min (64 * j) (length p) = length-encrypt_blocks key counter nonce p j in
+    let cases : (i < 64 * j) ⊎ (64 * j ≤ i) = omega in
+    elim cases [
+      | inl before ↦
+          get_or-append E (xor piece stream) 0 i (omega (lE, before, inside))
+          ∙ encrypt_blocks-byte key counter nonce p j i before inside
+      | inr after ↦
+          let m : ℕ = i - 64 * j in
+          let lp : length piece ≡ min 64 (length p - 64 * j) = length-take 64 _ ∙ ap (min 64) (length-drop (64 * j) p) in
+          let ls : length stream ≡ 64 = length-block key (counter + j) nonce in
+          let at : i - length E ≡ m = omega (lE, after, inside) in
+          let quotient : counter + i / 64 ≡ counter + j = omega (after, below) in
+          let remainder : i % 64 ≡ m = omega (after, below) in
+          let byte_p : get_or piece m 0 ≡ get_or p i 0 =
+            get_or-take 64 (drop (64 * j) p) m 0 (omega (after, below))
+            ∙ get_or-drop (64 * j) p m 0 ∙ ap (λ k. get_or p k 0) (omega after) in
+          let key_stream : get_or stream m 0 ≡ stream_byte key counter nonce i =
+            ap (λ c. get_or (block key c nonce) m 0) (sym quotient)
+            ∙ ap (λ r. get_or (block key (counter + i / 64) nonce) r 0) (sym remainder) in
+          get_or-append_right E (xor piece stream) 0 i (omega (lE, after, inside))
+          ∙ ap (λ k. get_or (xor piece stream) k 0) at
+          ∙ get_or-xor piece stream m (omega (lp, after, below, inside)) (omega (ls, after, below))
+          ∙ ap (λ v. bit_xor v (get_or stream m 0)) byte_p
+          ∙ ap (λ v. bit_xor (get_or p i 0) v) key_stream
+    ]
+
+-- ---- chacha20_encrypt
+
+pub length-encrypt : (key : List ℕ) (counter : ℕ) (nonce p : List ℕ) → length (encrypt key counter nonce p) ≡ length p
+length-encrypt key counter nonce p =
+    length-encrypt_blocks key counter nonce p ((length p + 63) / 64) ∙ omega
+
+pub get_or-encrypt : (key : List ℕ) (counter : ℕ) (nonce p : List ℕ) (i : ℕ)
+    → i < length p
+    → get_or (encrypt key counter nonce p) i 0 ≡ bit_xor (get_or p i 0) (stream_byte key counter nonce i)
+get_or-encrypt key counter nonce p i inside =
+    encrypt_blocks-byte key counter nonce p ((length p + 63) / 64) i (omega inside) inside
+
+-- Decrypting is encrypting again: each byte is xored twice with the same byte of key stream.
+pub encrypt-encrypt : (key : List ℕ) (counter : ℕ) (nonce p : List ℕ)
+    → encrypt key counter nonce (encrypt key counter nonce p) ≡ p
+encrypt-encrypt key counter nonce p =
+    let c : List ℕ = encrypt key counter nonce p in
+    let lc : length c ≡ length p = length-encrypt key counter nonce p in
+    ext_get_or 0 (encrypt key counter nonce c) p (length-encrypt key counter nonce c ∙ lc)
+      (λ i inside.
+        let in_c : i < length c = omega (inside, length-encrypt key counter nonce c) in
+        get_or-encrypt key counter nonce c i in_c
+        ∙ ap (λ v. bit_xor v (stream_byte key counter nonce i)) (get_or-encrypt key counter nonce p i (omega (in_c, lc)))
+        ∙ bit_xor_cancel_right (get_or p i 0) (stream_byte key counter nonce i))

@@ -1,0 +1,30 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+// The compare of ct.rs, with the contract that Rattle proves: `bazel build //:ct` in
+// stack/crypto checks it. Below this header, the file is the text that ct.rs has between its
+// marks `BEGIN ct/src/ct.rt` and `END ct/src/ct.rt`, once the clauses are taken out; ct.rs's
+// test `proved::text_is_that_of_ct_rt` checks that. Change both together.
+//
+// The contract says what the result is, not how long the compare takes: nothing here is
+// about time.
+
+/// Constant-time equality. Returns true iff `a` and `b` are equal, without
+/// branching on the contents of either.
+///
+/// The accumulator is a `u8` that ORs the per-byte difference; a single
+/// differing byte makes it non-zero, and the final comparison is against
+/// zero — one branch, on data the attacker does not control.
+pub fn eq(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    if a.len() != b.len() {
+        // Length is public (it is not the secret), so early-exit here is fine.
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
